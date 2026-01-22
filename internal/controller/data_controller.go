@@ -18,16 +18,18 @@ func NewDataController(service *service.SecretDataService) *DataController {
 	}
 }
 
-// POST: /secrets
+// POST: /secret
 func (controller *DataController) CreateSecretData(ctx *gin.Context) {
-	var secretData model.SecretData
+	var req model.CreateSecretDataRequest
 
-	if err := ctx.ShouldBindJSON(&secretData); err != nil {
+	if err := ctx.ShouldBindJSON(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	secretID, err := controller.service.CreateSecretData(ctx.Request.Context(), &secretData)
+	secretData := req.ToSecretData()
+
+	secretID, err := controller.service.CreateSecretData(ctx.Request.Context(), secretData)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -36,7 +38,7 @@ func (controller *DataController) CreateSecretData(ctx *gin.Context) {
 	ctx.JSON(http.StatusCreated, gin.H{"id": secretID})
 }
 
-// GET: /secrets/:id
+// GET: /secret/:id
 func (controller *DataController) GetSecretData(ctx *gin.Context) {
 	secretID := ctx.Param("id")
 

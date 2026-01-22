@@ -48,7 +48,7 @@ func (s *SecretDataService) CreateSecretData(ctx context.Context, secretData *mo
 	return secretData.ID, nil
 }
 
-func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.SecretData, error) {
+func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.GetSecretDataResponse, error) {
 
 	data, err := s.repo.GetSecretData(ctx, id)
 	if err != nil {
@@ -60,7 +60,9 @@ func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*mode
 		return nil, err
 	}
 
-	return &secretData, nil
+	response := secretData.ToGetSecretDataResponse()
+
+	return response, nil
 }
 
 func calculateTTL(count int, durationType model.DurationType) (time.Duration, error) {
@@ -68,6 +70,8 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 	duration := time.Duration(count)
 
 	switch durationType {
+	case model.Second:
+		return duration * time.Second, nil
 	case model.Minute:
 		return duration * time.Minute, nil
 	case model.Hour:

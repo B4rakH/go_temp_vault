@@ -9,11 +9,14 @@ import (
 )
 
 func main() {
-	redisClient := repository.NewRedisClient("localhost:6379", "", 0)
 
-	redisRepo := repository.NewRedisRepository(redisClient)
+	// redisClient := repository.NewRedisClient("localhost:6379", "", 0)
 
-	dataService := service.NewSecretDataService(redisRepo)
+	// redisRepo := repository.NewRedisRepository(redisClient)
+
+	repo := repository.NewMemory()
+
+	dataService := service.NewSecretDataService(repo)
 
 	dataController := controller.NewDataController(dataService)
 
@@ -22,8 +25,8 @@ func main() {
 	// Set Gin to release mode:
 	// gin.SetMode(gin.ReleaseMode)
 
-	router.POST("/secrets", dataController.CreateSecretData)
-	router.GET("/secrets/:id", dataController.GetSecretData)
+	router.POST("/api/v1/secret", dataController.CreateSecretData)
+	router.GET("/api/v1/secret/:id", dataController.GetSecretData)
 
 	router.Run(":8080")
 }
