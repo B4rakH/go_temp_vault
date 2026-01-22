@@ -13,7 +13,7 @@ type RedisRepository struct {
 }
 
 // creates a new repository instance using the client
-func NewSecretRepo(client *redis.Client) *RedisRepository {
+func NewRedisRepository(client *redis.Client) *RedisRepository {
 	return &RedisRepository{
 		Client: client,
 	}
@@ -29,10 +29,10 @@ func NewRedisClient(addr, password string, db int) *redis.Client {
 }
 
 // saves the key-value pair with a Time-To-Live (TTL)
-func (r *RedisRepository) SaveSecret(ctx context.Context, key string, value interface{}, expiration time.Duration) error {
+func (r *RedisRepository) SaveSecretData(ctx context.Context, key string, value interface{}, expiration time.Duration) error {
 	return r.Client.Set(ctx, key, value, expiration).Err()
 }
 
-func (r *RedisRepository) GetSecret(ctx context.Context, key string) ([]byte, error) {
+func (r *RedisRepository) GetSecretData(ctx context.Context, key string) ([]byte, error) {
 	return r.Client.GetDel(ctx, key).Bytes()
 }

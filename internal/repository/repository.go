@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-type SecretRepository interface {
-	SaveSecret(ctx context.Context, key string, value interface{}, ttl time.Duration) error
-	GetSecret(ctx context.Context, key string) ([]byte, error)
+type SecretDataRepository interface {
+	SaveSecretData(ctx context.Context, key string, value interface{}, ttl time.Duration) error
+	GetSecretData(ctx context.Context, key string) ([]byte, error)
 }

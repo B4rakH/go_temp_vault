@@ -12,15 +12,15 @@ import (
 	"github.com/google/uuid"
 )
 
-type SecretService struct {
-	repo repository.SecretRepository
+type SecretDataService struct {
+	repo repository.SecretDataRepository
 }
 
-func NewSecretService(repo repository.SecretRepository) *SecretService {
-	return &SecretService{repo: repo}
+func NewSecretDataService(repo repository.SecretDataRepository) *SecretDataService {
+	return &SecretDataService{repo: repo}
 }
 
-func (s *SecretService) CreateSecretData(ctx context.Context, secretData *model.SecretData) (string, error) {
+func (s *SecretDataService) CreateSecretData(ctx context.Context, secretData *model.SecretData) (string, error) {
 
 	secretData.ID = uuid.New().String()
 	secretData.CreatedAt = time.Now()
@@ -41,16 +41,16 @@ func (s *SecretService) CreateSecretData(ctx context.Context, secretData *model.
 	}
 
 	// Save secret data in the redis repository
-	if err := s.repo.SaveSecret(ctx, secretData.ID, data, ttl); err != nil {
+	if err := s.repo.SaveSecretData(ctx, secretData.ID, data, ttl); err != nil {
 		return "", err
 	}
 
 	return secretData.ID, nil
 }
 
-func (s *SecretService) GetSecretData(ctx context.Context, id string) (*model.SecretData, error) {
+func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.SecretData, error) {
 
-	data, err := s.repo.GetSecret(ctx, id)
+	data, err := s.repo.GetSecretData(ctx, id)
 	if err != nil {
 		return nil, err
 	}
