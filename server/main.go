@@ -10,13 +10,13 @@ import (
 
 func main() {
 
-	// redisClient := repository.NewRedisClient("localhost:6379", "", 0)
+	redisRepo, err := repository.NewRedisRepository("localhost:6379", "", 0)
 
-	// redisRepo := repository.NewRedisRepository(redisClient)
+	if err != nil {
+		panic(err)
+	}
 
-	repo := repository.NewMemory()
-
-	dataService := service.NewSecretDataService(repo)
+	dataService := service.NewSecretDataService(redisRepo)
 
 	dataController := controller.NewDataController(dataService)
 

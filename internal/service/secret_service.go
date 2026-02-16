@@ -2,15 +2,17 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"time"
-
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
+	"go_temp_vault/internal/utils"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+// TODO: CHANGE AFTER TESTING:
+const encryptionKey = "12345678901234567890123456789012"
 
 type SecretDataService struct {
 	repo repository.SecretDataRepository
@@ -20,7 +22,7 @@ func NewSecretDataService(repo repository.SecretDataRepository) *SecretDataServi
 	return &SecretDataService{repo: repo}
 }
 
-func (s *SecretDataService) CreateSecretData(ctx context.Context, secretData *model.SecretData) (string, error) {
+func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData *model.SecretData) (string, error) {
 
 	secretData.ID = uuid.New().String()
 	secretData.CreatedAt = time.Now()
@@ -34,33 +36,40 @@ func (s *SecretDataService) CreateSecretData(ctx context.Context, secretData *mo
 
 	secretData.ExpiresAt = secretData.CreatedAt.Add(ttl)
 
-	// Serialize secret data to JSON
-	data, err := json.Marshal(secretData)
+	encryptedData, err := utils.Encrypt(secretData.Content, encryptionKey)
 	if err != nil {
 		return "", err
 	}
 
+	secretData.Content = encryptedData
+
 	// Save secret data in the redis repository
-	if err := s.repo.SaveSecretData(ctx, secretData.ID, data, ttl); err != nil {
+	if err := self.repo.SaveSecretData(ctx, secretData, ttl); err != nil {
 		return "", err
 	}
 
 	return secretData.ID, nil
 }
 
-func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.GetSecretDataResponse, error) {
+func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.GetSecretDataResponse, error) {
 
-	data, err := s.repo.GetSecretData(ctx, id)
+	secretData, err := self.repo.GetSecretData(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
-	var secretData model.SecretData
-	if err := json.Unmarshal(data, &secretData); err != nil {
+	decryptedContent, err := utils.Decrypt(secretData.Content, encryptionKey)
+	if err != nil {
 		return nil, err
 	}
 
+	secretData.Content = decryptedContent
+
 	response := secretData.ToGetSecretDataResponse()
+
+	if secretData.BurnAfterRead {
+		// TODO: Burn Logic: If "BurnAfterRead" is true, we will add the delete logic here later.
+	}
 
 	return response, nil
 }
