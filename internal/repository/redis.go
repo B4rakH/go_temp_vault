@@ -38,7 +38,7 @@ func NewRedisRepository(address, password string, db int) (*RedisRepository, err
 }
 
 // Save splits data: heavy content to Disk, lightweight metadata to Redis
-func (r *RedisRepository) SaveSecretData(ctx context.Context, data *model.SecretData, ttl time.Duration) error {
+func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, ttl time.Duration) error {
 	// 1. Ensure storage directory exists
 	if err := os.MkdirAll(fileStoragePath, 0755); err != nil {
 		return err
@@ -70,7 +70,7 @@ func (r *RedisRepository) SaveSecretData(ctx context.Context, data *model.Secret
 }
 
 // Get combines data: metadata from Redis + content from Disk
-func (r *RedisRepository) GetSecretData(ctx context.Context, id string) (*model.SecretData, error) {
+func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData, error) {
 	// 1. Get metadata from Redis
 	val, err := r.client.Get(ctx, id).Result()
 	if err != nil {
@@ -94,4 +94,20 @@ func (r *RedisRepository) GetSecretData(ctx context.Context, id string) (*model.
 	data.Content = string(contentBytes)
 
 	return &data, nil
+}
+
+func (r *RedisRepository) Delete(ctx context.Context, id string) error {
+
+	// Remove from Redis
+	if err := r.client.Del(ctx, id).Err(); err != nil {
+		return err
+	}
+
+	// Remove from Disk
+	filePath := filepath.Join(fileStoragePath, id+".enc")
+	if err := os.Remove(filePath); err != nil {
+		return err
+	}
+
+	return nil
 }

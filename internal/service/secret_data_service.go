@@ -3,9 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
-	"go_temp_vault/internal/utils"
+	"go_temp_vault/internal/utils/cryption"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,11 +16,15 @@ import (
 const encryptionKey = "12345678901234567890123456789012"
 
 type SecretDataService struct {
-	repo repository.SecretDataRepository
+	repo    repository.SecretDataRepository
+	crypter cryption.Crypter
 }
 
-func NewSecretDataService(repo repository.SecretDataRepository) *SecretDataService {
-	return &SecretDataService{repo: repo}
+func NewSecretDataService(repo repository.SecretDataRepository, crypter cryption.Crypter) *SecretDataService {
+	return &SecretDataService{
+		repo:    repo,
+		crypter: crypter,
+	}
 }
 
 func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData *model.SecretData) (string, error) {
@@ -36,7 +41,7 @@ func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData 
 
 	secretData.ExpiresAt = secretData.CreatedAt.Add(ttl)
 
-	encryptedData, err := utils.Encrypt(secretData.Content, encryptionKey)
+	encryptedData, err := self.crypter.Encrypt(secretData.Content, []byte(encryptionKey))
 	if err != nil {
 		return "", err
 	}
@@ -44,7 +49,7 @@ func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData 
 	secretData.Content = encryptedData
 
 	// Save secret data in the redis repository
-	if err := self.repo.SaveSecretData(ctx, secretData, ttl); err != nil {
+	if err := self.repo.Save(ctx, secretData, ttl); err != nil {
 		return "", err
 	}
 
@@ -53,12 +58,12 @@ func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData 
 
 func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.GetSecretDataResponse, error) {
 
-	secretData, err := self.repo.GetSecretData(ctx, id)
+	secretData, err := self.repo.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
-	decryptedContent, err := utils.Decrypt(secretData.Content, encryptionKey)
+	decryptedContent, err := self.crypter.Decrypt(secretData.Content, []byte(encryptionKey))
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +73,10 @@ func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*m
 	response := secretData.ToGetSecretDataResponse()
 
 	if secretData.BurnAfterRead {
-		// TODO: Burn Logic: If "BurnAfterRead" is true, we will add the delete logic here later.
+		// Delete from redis and disk after reading
+		if err := self.repo.Delete(ctx, id); err != nil {
+			return nil, fmt.Errorf("failed to delete after read: %w", err)
+		}
 	}
 
 	return response, nil

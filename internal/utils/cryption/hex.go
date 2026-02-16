@@ -1,4 +1,4 @@
-package utils
+package cryption
 
 import (
 	"crypto/aes"
@@ -9,10 +9,12 @@ import (
 	"io"
 )
 
-func Encrypt(plainText string, key string) (string, error) {
+type HexCrypter struct{}
+
+func (h *HexCrypter) Encrypt(plainText string, key []byte) (string, error) {
 
 	// Create a new AES cipher block using the 32-byte key
-	cipherBlock, err := aes.NewCipher([]byte(key))
+	cipherBlock, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
 	}
@@ -38,7 +40,7 @@ func Encrypt(plainText string, key string) (string, error) {
 	return hex.EncodeToString(cipherText), nil
 }
 
-func Decrypt(cipherHex string, key string) (string, error) {
+func (h *HexCrypter) Decrypt(cipherHex string, key []byte) (string, error) {
 	// Decode the Hex string back to raw bytes
 	cipherText, err := hex.DecodeString(cipherHex)
 	if err != nil {
@@ -46,7 +48,7 @@ func Decrypt(cipherHex string, key string) (string, error) {
 	}
 
 	// Create a new AES cipher block using the 32-byte key
-	cipherBlock, err := aes.NewCipher([]byte(key))
+	cipherBlock, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
 	}

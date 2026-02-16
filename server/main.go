@@ -4,6 +4,7 @@ import (
 	"go_temp_vault/internal/controller"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
+	"go_temp_vault/internal/utils/cryption"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,7 +17,9 @@ func main() {
 		panic(err)
 	}
 
-	dataService := service.NewSecretDataService(redisRepo)
+	crypter := &cryption.Base64Crypter{}
+
+	dataService := service.NewSecretDataService(redisRepo, crypter)
 
 	dataController := controller.NewDataController(dataService)
 
