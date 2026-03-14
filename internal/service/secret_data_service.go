@@ -7,23 +7,44 @@ import (
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/utils/cryption"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/joho/godotenv"
 )
 
-// TODO: CHANGE AFTER TESTING:
-const encryptionKey = "12345678901234567890123456789012"
+// Obtain key from .env
+var encryptionKey = loadMasterKey()
+
+func loadMasterKey() string {
+	if err := godotenv.Load(); err != nil {
+		panic(fmt.Sprintf("failed to load .env: %v", err))
+	}
+
+	masterKey := os.Getenv("MASTER_KEY")
+	if masterKey == "" {
+		panic("MASTER_KEY is not set")
+	}
+
+	return masterKey
+}
 
 type SecretDataService struct {
 	repo    repository.SecretDataRepository
 	crypter cryption.Crypter
+	masterKey []byte
 }
 
-func NewSecretDataService(repo repository.SecretDataRepository, crypter cryption.Crypter) *SecretDataService {
+func NewSecretDataService(repo repository.SecretDataRepository,
+	 crypter cryption.Crypter,
+	 masterKey []byte) *SecretDataService {
+	
+	
 	return &SecretDataService{
 		repo:    repo,
 		crypter: crypter,
+		masterKey: masterKey,
 	}
 }
 
@@ -41,7 +62,7 @@ func (self *SecretDataService) CreateSecretData(ctx context.Context, secretData 
 
 	secretData.ExpiresAt = secretData.CreatedAt.Add(ttl)
 
-	encryptedData, err := self.crypter.Encrypt(secretData.Content, []byte(encryptionKey))
+	encryptedData, err := self.crypter.Encrypt(secretData.Content, self.masterKey)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +84,7 @@ func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*m
 		return nil, err
 	}
 
-	decryptedContent, err := self.crypter.Decrypt(secretData.Content, []byte(encryptionKey))
+	decryptedContent, err := self.crypter.Decrypt(secretData.Content, self.masterKey)
 	if err != nil {
 		return nil, err
 	}
