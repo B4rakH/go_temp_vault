@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"go_temp_vault/internal/model"
 
+	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -37,63 +39,63 @@ func NewRedisRepository(address, password string, db int) (*RedisRepository, err
 	return &RedisRepository{client: rdb}, nil
 }
 
-// Save splits data: heavy content to Disk, lightweight metadata to Redis
-func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, ttl time.Duration) error {
-	// 1. Ensure storage directory exists
-	if err := os.MkdirAll(fileStoragePath, 0755); err != nil {
-		return err
-	}
-
-	// 2. Write encrypted content to disk to save RAM
+func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encryptedStream io.Reader, ttl time.Duration) error {
 	filePath := filepath.Join(fileStoragePath, data.ID+".enc")
-	if err := os.WriteFile(filePath, []byte(data.Content), 0644); err != nil {
-		return err
-	}
-
-	// 3. Prepare metadata (clear content field)
-	dataToCache := *data
-	dataToCache.Content = "" // Don't store heavy content in Redis
-
-	jsonData, err := json.Marshal(dataToCache)
+	
+	// Create the file on disk
+	file, err := os.Create(filePath)
 	if err != nil {
-		os.Remove(filePath) // Rollback: delete file if marshaling fails
-		return err
+		return fmt.Errorf("failed to create file on disk: %w", err)
 	}
 
-	// 4. Save metadata to Redis with expiration time
+	// Stream the encrypted data directly to the disk
+	_, err = io.Copy(file, encryptedStream)
+	
+	// Close the file explicitly after copying
+	file.Close() 
+
+	if err != nil {
+		// Rollback: delete the corrupted/incomplete file
+		_ = os.Remove(filePath)
+		return fmt.Errorf("failed to stream data to disk: %w", err)
+	}
+
+	// Serialize metadata and save to Redis
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		_ = os.Remove(filePath)
+		return fmt.Errorf("failed to marshal metadata: %w", err)
+	}
+
 	if err := r.client.Set(ctx, data.ID, jsonData, ttl).Err(); err != nil {
-		os.Remove(filePath) // Rollback: delete file if Redis fails
-		return err
+		_ = os.Remove(filePath)
+		return fmt.Errorf("failed to save metadata to redis: %w", err)
 	}
 
 	return nil
 }
 
-// Get combines data: metadata from Redis + content from Disk
-func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData, error) {
-	// 1. Get metadata from Redis
+func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData, io.ReadCloser, error) {
+	// Fetch metadata from Redis
 	val, err := r.client.Get(ctx, id).Result()
 	if err != nil {
-		return nil, err // Returns error if not found or expired
+		return nil, nil, fmt.Errorf("metadata not found or expired: %w", err)
 	}
 
-	// 2. Parse metadata
 	var data model.SecretData
 	if err := json.Unmarshal([]byte(val), &data); err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("failed to unmarshal metadata: %w", err)
 	}
 
-	// 3. Read encrypted content from disk
+	// Open the encrypted file for reading
 	filePath := filepath.Join(fileStoragePath, id+".enc")
-	contentBytes, err := os.ReadFile(filePath)
+	file, err := os.Open(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("metadata found but file missing: %w", err)
+		return nil, nil, fmt.Errorf("encrypted file missing on disk: %w", err)
 	}
 
-	// 4. Reconstruct full object
-	data.Content = string(contentBytes)
-
-	return &data, nil
+	// Return the metadata and the open file stream.
+	return &data, file, nil
 }
 
 func (r *RedisRepository) Delete(ctx context.Context, id string) error {
@@ -110,4 +112,12 @@ func (r *RedisRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+func (r *RedisRepository) GetClient() *redis.Client {
+	return r.client
+}
+
+func (r *RedisRepository) HealthCheck(ctx *gin.Context) error {
+	return r.GetClient().Ping(ctx).Err()
 }

@@ -4,7 +4,7 @@ import (
 	"go_temp_vault/internal/controller"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
-	"go_temp_vault/internal/utils/cryption"
+	crypter "go_temp_vault/internal/utils/cryption"
 	"go_temp_vault/internal/worker"
 	"log"
 	"os"
@@ -60,15 +60,12 @@ func main() {
 	// Start background worker for expiration cleanup
 	worker.StartExpirationListener(repo.GetClient())
 
-	// 2. Strategy Selection
-	// We choose Base64 strategy here. Changing to Hex is just one line change.
-	crypterStrategy := &cryption.Base64Crypter{}
+	// Strategy Selection
+	crypterStrategy := &crypter.SIOCrypter{}
 
-	// 3. Service Layer (Business Logic)
 	// Injecting Repository and Crypter Strategy into the Service
 	secretService := service.NewSecretDataService(repo, crypterStrategy, masterKey)
 
-	// 4. Interface Layer (HTTP Controller)
 	// Injecting Service into the Controller
 	dataController := controller.NewDataController(secretService)
 
@@ -79,6 +76,8 @@ func main() {
 
 	router.POST("/api/v1/secret", dataController.CreateSecretData)
 	router.GET("/api/v1/secret/:id", dataController.GetSecretData)
+	// Healthcheck endpoint
+	router.GET("/health", dataController.HealthCheck)
 
 	router.Run(":8080")
 }

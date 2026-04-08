@@ -1,58 +1,38 @@
-package cryption
+package crypter
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"errors"
 	"io"
+
+	"github.com/minio/sio"
 )
 
-type Crypter interface {
-	Encrypt(plainText string, key []byte) (string, error)
-	Decrypt(cipherText string, key []byte) (string, error)
-}
-
-func encryptCore(plainText string, key []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
+// It processes data in chunks, preventing high memory consumption for large files.
+	type StreamCrypter interface {
+		EncryptStream(src io.Reader, key []byte) (io.Reader, error)
+		DecryptStream(src io.Reader, key []byte) (io.Reader, error)
 	}
 
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
+	type SIOCrypter struct{}
+
+	// EncryptStream takes a plain text stream and returns an encrypted stream.
+	func (c *SIOCrypter) EncryptStream(src io.Reader, key []byte) (io.Reader, error) {
+		// sio.EncryptReader automatically handles nonce generation and chunking.
+		encryptedReader, err := sio.EncryptReader(src, sio.Config{
+			Key: key,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return encryptedReader, nil
 	}
 
-	nonce := make([]byte, aesGCM.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
+	// DecryptStream takes an encrypted stream and returns a plain text stream.
+	func (c *SIOCrypter) DecryptStream(src io.Reader, key []byte) (io.Reader, error) {
+		decryptedReader, err := sio.DecryptReader(src, sio.Config{
+			Key: key,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return decryptedReader, nil
 	}
-
-	return aesGCM.Seal(nonce, nonce, []byte(plainText), nil), nil
-}
-
-func decryptCore(cipherData []byte, key []byte) (string, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonceSize := aesGCM.NonceSize()
-	if len(cipherData) < nonceSize {
-		return "", errors.New("ciphertext too short")
-	}
-
-	nonce, cipherText := cipherData[:nonceSize], cipherData[nonceSize:]
-	plainTextBytes, err := aesGCM.Open(nil, nonce, cipherText, nil)
-	if err != nil {
-		return "", err
-	}
-
-	return string(plainTextBytes), nil
-}
