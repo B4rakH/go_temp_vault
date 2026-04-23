@@ -21,13 +21,13 @@ func NewDataController(service *service.SecretDataService) *DataController {
 
 // TODO: Add better Error handling and response formatting
 
-// POST: /secret
+// POST: /secrets
 func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	
 	var req model.CreateSecretDataRequest
 
-	// Bind form data (Duration, Type, etc.) to the DTO
-	if err := ctx.ShouldBindJSON(&req); err != nil {
+	// Bind form fields from multipart/form-data (duration, duration_type, burn_after_read)
+	if err := ctx.ShouldBind(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -98,7 +98,7 @@ func (self *DataController) HealthCheck(ctx *gin.Context) {
     })
 }
 
-// GET: /secret/:id
+// GET: /secrets/:id
 func (self *DataController) GetSecretData(ctx *gin.Context) {
 	
 	id := ctx.Param("id")

@@ -26,7 +26,7 @@ type SecretData struct {
 	DurationType DurationType `json:"duration_type,omitempty" binding:"omitempty,oneof=day hour minute second"`
 }
 
-// CreateSecretDataRequest DTO for POST /api/v1/secret
+// CreateSecretDataRequest DTO for POST /api/v1/secrets
 type CreateSecretDataRequest struct {
 	BurnAfterRead bool        `form:"burn_after_read,omitempty"`
 	Duration     int          `form:"duration,omitempty"`

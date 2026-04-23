@@ -74,8 +74,8 @@ func main() {
 	// Set Gin to release mode:
 	// gin.SetMode(gin.ReleaseMode)
 
-	router.POST("/api/v1/secret", dataController.CreateSecretData)
-	router.GET("/api/v1/secret/:id", dataController.GetSecretData)
+	router.POST("/api/v1/secrets", dataController.CreateSecretData)
+	router.GET("/api/v1/secrets/:id", dataController.GetSecretData)
 	// Healthcheck endpoint
 	router.GET("/health", dataController.HealthCheck)
 
