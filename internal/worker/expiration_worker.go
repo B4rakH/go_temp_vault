@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"go_temp_vault/internal/config"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ func StartExpirationListener(rdb *redis.Client) {
 			// msg.Payload contains the expired ID
 			expiredID := msg.Payload
 
-			filePath := filepath.Join("./storage", expiredID+".enc")
+			filePath := filepath.Join(config.StorageFilePath, expiredID+".enc")
 
 			// Attempt to delete the file
 			if err := os.Remove(filePath); err == nil {

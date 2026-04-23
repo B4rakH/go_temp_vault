@@ -9,13 +9,14 @@ import (
 	"path/filepath"
 	"time"
 
+	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
-const fileStoragePath = "./storage"
+const fileStoragePath = config.StorageFilePath
 
 type RedisRepository struct {
 	client *redis.Client
@@ -41,7 +42,11 @@ func NewRedisRepository(address, password string, db int) (*RedisRepository, err
 
 func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encryptedStream io.Reader, ttl time.Duration) error {
 	filePath := filepath.Join(fileStoragePath, data.ID+".enc")
-	
+
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return fmt.Errorf("failed to create storage directory: %w", err)
+	}
+
 	// Create the file on disk
 	file, err := os.Create(filePath)
 	if err != nil {
@@ -106,6 +111,7 @@ func (r *RedisRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	// Remove from Disk
+	
 	filePath := filepath.Join(fileStoragePath, id+".enc")
 	if err := os.Remove(filePath); err != nil {
 		return err
