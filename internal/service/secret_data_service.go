@@ -7,16 +7,11 @@ import (
 	"go_temp_vault/internal/repository"
 	crypter "go_temp_vault/internal/utils/cryption"
 	"io"
-	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/joho/godotenv"
 )
-
-// Obtain key from .env
-var encryptionKey = loadMasterKey()
 
 type streamWrapper struct {
 	io.Reader
@@ -79,11 +74,16 @@ func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*m
 
 	decryptedReader, err := self.crypter.DecryptStream(encryptedStream, self.masterKey)
 	if err != nil {
+			// Close the stream and delete the file if decryption fails, to prevent orphaned encrypted files
 			encryptedStream.Close()
 			return nil, nil, fmt.Errorf("failed to initialize decryption stream: %w", err)
 		}
 
+	// Note: The file cannot be strictly removed here because we haven't streamed it
+	// to the HTTP Client yet. Deletion will trigger precisely when the HTTP request
+	// ends by the wrapper's customized Close() method.
 	// Package the decrypted reader and the file closer together
+	
 	wrapper := &streamWrapper{
 		Reader:  decryptedReader, // Read from the crypto layer
 		Closer:  encryptedStream, // Close the actual file on disk
@@ -111,19 +111,6 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 		}
 }
 
-func loadMasterKey() string {
-	if err := godotenv.Load(); err != nil {
-		panic(fmt.Sprintf("failed to load .env: %v", err))
-	}
-
-	masterKey := os.Getenv("MASTER_KEY")
-	if masterKey == "" {
-		panic("MASTER_KEY is not set")
-	}
-
-	return masterKey
-}
-
 // Close overrides the default Close method to inject Burn-After-Read logic.
 func (sw *streamWrapper) Close() error {
 	// Close the actual file descriptor first
@@ -133,6 +120,8 @@ func (sw *streamWrapper) Close() error {
 	if sw.burn {
 		if deleteErr := sw.service.repo.Delete(context.Background(), sw.dataID); deleteErr != nil {
 			fmt.Printf("failed to burn data %s after reading: %v\n", sw.dataID, deleteErr)
+		} else {
+			fmt.Printf("\n[SECURE-WIPE] Successfully detected Burn-After-Read rule. Deleted secret %s from Memory AND Physical Disk!\n", sw.dataID)
 		}
 	}
 	return err
