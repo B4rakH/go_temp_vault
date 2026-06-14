@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
 	crypter "go_temp_vault/internal/utils/cryption"
 	"io"
+	"log"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -97,18 +99,36 @@ func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*m
 
 func calculateTTL(count int, durationType model.DurationType) (time.Duration, error) {
 
+	if count <= 0 {
+		return 0, fmt.Errorf("duration must be a positive number")
+	}
+
 	duration := time.Duration(count)
 
+	var ttl time.Duration
 	switch durationType {
 		case model.Minute:
-			return time.Duration(duration) * time.Minute, nil
+			ttl = duration * time.Minute
 		case model.Hour:
-			return time.Duration(duration) * time.Hour, nil
+			ttl = duration * time.Hour
 		case model.Day:
-			return time.Duration(duration) * 24 * time.Hour, nil
+			ttl = duration * 24 * time.Hour
 		default:
 			return 0, fmt.Errorf("invalid duration unit")
-		}
+	}
+
+	// Validate TTL bounds
+	minTTL := time.Duration(config.MinTTLMinutes) * time.Minute
+	maxTTL := time.Duration(config.MaxTTLDays) * 24 * time.Hour
+
+	if ttl < minTTL {
+		return 0, fmt.Errorf("secret lifetime must be at least %d minute(s)", config.MinTTLMinutes)
+	}
+	if ttl > maxTTL {
+		return 0, fmt.Errorf("secret lifetime must not exceed %d days", config.MaxTTLDays)
+	}
+
+	return ttl, nil
 }
 
 // Close overrides the default Close method to inject Burn-After-Read logic.
@@ -119,9 +139,9 @@ func (sw *streamWrapper) Close() error {
 	// If BurnAfterRead is true, delete it from Redis and Disk
 	if sw.burn {
 		if deleteErr := sw.service.repo.Delete(context.Background(), sw.dataID); deleteErr != nil {
-			fmt.Printf("failed to burn data %s after reading: %v\n", sw.dataID, deleteErr)
+			log.Printf("failed to burn data %s after reading: %v", sw.dataID, deleteErr)
 		} else {
-			fmt.Printf("\n[SECURE-WIPE] Successfully detected Burn-After-Read rule. Deleted secret %s from Memory AND Physical Disk!\n", sw.dataID)
+			log.Printf("[SECURE-WIPE] Successfully detected Burn-After-Read rule. Deleted secret %s from Memory AND Physical Disk!", sw.dataID)
 		}
 	}
 	return err
