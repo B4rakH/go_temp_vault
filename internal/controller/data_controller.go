@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"fmt"
+	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/service"
 	"io"
@@ -19,7 +21,7 @@ func NewDataController(service *service.SecretDataService) *DataController {
 	}
 }
 
-// TODO: Add better Error handling and response formatting
+
 
 // POST: /secrets
 func (self *DataController) CreateSecretData(ctx *gin.Context) {
@@ -36,6 +38,14 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	fileHeader, err := ctx.FormFile("file")
 	if err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "File is required"})
+		return
+	}
+
+	// Validate file size
+	if fileHeader.Size > config.MaxFileSize {
+		ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{
+			"error": fmt.Sprintf("File size exceeds the maximum allowed size of %d MB", config.MaxFileSize/(1<<20)),
+		})
 		return
 	}
 
@@ -70,7 +80,7 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	// Call the Service Layer (Pass the stream)
 	id, err := self.service.CreateSecretData(ctx.Request.Context(), secretData, fileStream)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -90,6 +100,7 @@ func (self *DataController) HealthCheck(ctx *gin.Context) {
             "status": "unhealthy",
             "redis":  "disconnected",
         })
+        return
     }
 
     ctx.JSON(http.StatusOK, gin.H{
