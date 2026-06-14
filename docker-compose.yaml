@@ -10,15 +10,34 @@ services:
       - redis_data:/data
     command: ["redis-server", "--appendonly", "yes", "--notify-keyspace-events", "KEA"]
     healthcheck:
-      test: ["executable", "arg"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  vault-api:
+    build: .
+    container_name: vault-api
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis:6379
+      - STORAGE_PATH=/app/storage/
+    volumes:
+      - vault_storage:/app/storage
+    depends_on:
+      redis:
+        condition: service_healthy
+
   redis-insight:
     image: redis/redisinsight:latest
     ports:
       - "5540:5540"
     depends_on:
       - redis
+
 volumes:
   redis_data:
+  vault_storage:
