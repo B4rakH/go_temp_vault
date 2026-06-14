@@ -26,7 +26,7 @@ func StartExpirationListener(rdb *redis.Client) {
 			// msg.Payload contains the expired ID
 			expiredID := msg.Payload
 
-			filePath := filepath.Join(config.StorageFilePath, expiredID+".enc")
+			filePath := filepath.Join(config.GetStoragePath(), expiredID+".enc")
 
 			// Attempt to delete the file
 			if err := os.Remove(filePath); err == nil {

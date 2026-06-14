@@ -16,8 +16,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const fileStoragePath = config.StorageFilePath
-
 type RedisRepository struct {
 	client *redis.Client
 }
@@ -41,7 +39,7 @@ func NewRedisRepository(address, password string, db int) (*RedisRepository, err
 }
 
 func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encryptedStream io.Reader, ttl time.Duration) error {
-	filePath := filepath.Join(fileStoragePath, data.ID+".enc")
+	filePath := filepath.Join(config.GetStoragePath(), data.ID+".enc")
 
 	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
 		return fmt.Errorf("failed to create storage directory: %w", err)
@@ -93,7 +91,7 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 	}
 
 	// Open the encrypted file for reading
-	filePath := filepath.Join(fileStoragePath, id+".enc")
+	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("encrypted file missing on disk: %w", err)
@@ -112,7 +110,7 @@ func (r *RedisRepository) Delete(ctx context.Context, id string) error {
 
 	// Remove from Disk
 	
-	filePath := filepath.Join(fileStoragePath, id+".enc")
+	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
 	if err := os.Remove(filePath); err != nil {
 		return err
 	}

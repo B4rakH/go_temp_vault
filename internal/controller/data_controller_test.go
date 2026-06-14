@@ -152,6 +152,6 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 		assert.False(t, exists, "Key should be deleted from Redis")
 
 		// Verify from Disk that the encrypted file is deleted
-		_, err = os.Stat(config.StorageFilePath + secretID + ".enc")
+		_, err = os.Stat(config.GetStoragePath() + secretID + ".enc")
 		assert.True(t, os.IsNotExist(err), "Encrypted file should be deleted from disk")
 }
