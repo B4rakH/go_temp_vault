@@ -137,6 +137,21 @@ func TestCreateSecretData_InvalidDurationType(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+func TestCreateSecretData_BlockedExecutable(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	// Upload dangerous .exe file
+	req, _ := createMultipartRequest(t, "malware.exe", "MZ executable payload", "10", "minute", "false")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	var response map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.Contains(t, response["error"], "not allowed for security reasons")
+}
+
 func TestGetSecretData_BurnAfterRead(t *testing.T) {
 	router, mockRedis := setupTestRouter()
 	defer mockRedis.Close()

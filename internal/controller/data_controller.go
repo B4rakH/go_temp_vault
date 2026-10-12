@@ -7,6 +7,7 @@ import (
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
+	"go_temp_vault/internal/utils/validation"
 	"io"
 	"log"
 	"net/http"
@@ -67,6 +68,13 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	}
 	contentType := http.DetectContentType(buffer)
 
+	// Validate file security (reject dangerous executable extensions or disguised binaries)
+	cleanFilename := validation.SanitizeFilename(fileHeader.Filename)
+	if err := validation.ValidateFile(cleanFilename, contentType); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	if _, err := fileStream.Seek(0, 0); err != nil {
 		log.Printf("[ERROR] Failed to reset file stream position: %v", err)
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process the uploaded file"})
@@ -76,7 +84,7 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	// Convert DTO to Domain Model and append detected file metadata
 	secretData := req.ToSecretData()
 	secretData.ContentType = contentType
-	secretData.Filename = fileHeader.Filename
+	secretData.Filename = cleanFilename
 	secretData.FileSize = fileHeader.Size
 
 	// Call the Service Layer (Pass the stream)
@@ -145,7 +153,8 @@ func (self *DataController) GetSecretData(ctx *gin.Context) {
 	defer decryptedStream.Close()
 
 	// Set necessary HTTP headers for file download/viewing
-	ctx.Header("Content-Disposition", "inline; filename=\""+data.Filename+"\"")
+	cleanFilename := validation.SanitizeFilename(data.Filename)
+	ctx.Header("Content-Disposition", "inline; filename=\""+cleanFilename+"\"")
 
 	// Stream the decrypted data directly to the HTTP response
 	ctx.DataFromReader(
