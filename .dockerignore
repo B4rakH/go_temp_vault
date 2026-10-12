@@ -1,0 +1,22 @@
+# Secrets — never send to the build context
+.env
+.env.*
+
+# Runtime data
+storage/
+
+# VCS / tooling
+.git
+.gitignore
+.agents/
+.vscode/
+.idea/
+
+# Docs & notes (not needed to build the binary)
+*.md
+*.txt
+
+# Docker files themselves
+Dockerfile
+docker-compose.yaml
+.dockerignore

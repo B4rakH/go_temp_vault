@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/controller"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
@@ -11,52 +12,22 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/joho/godotenv"
 )
 
 func main() {
 
-	// 1. Configuration and Initialization
-	if err := godotenv.Load(); err != nil {
-		log.Fatalf("Error loading .env file: %v", err)
-	}
-
-	redisURL := os.Getenv("REDIS_URL")
-	if redisURL == "" {
-		redisURL = "localhost:6379" // Default to localhost if not set
-	}
-
-	masterKeyStr := os.Getenv("MASTER_KEY")
-
-	if len(masterKeyStr) != 32 {
-		log.Fatal("MASTER_KEY environment variable must be exactly 32 bytes")
-	}
-	masterKey := []byte(masterKeyStr)
-
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080" // Default to port 8080 if not set
-	}
-
-	redisPassword := os.Getenv("REDIS_PASSWORD")
-
-	redisDBStr := os.Getenv("REDIS_DB")
-	redisDB := 0
-	if redisDBStr != "" {
-		if parsedDB, err := strconv.Atoi(redisDBStr); err == nil {
-			redisDB = parsedDB
-		} else {
-			log.Fatalf("Invalid REDIS_DB format, must be an integer: %v", err)
-		}
+	// 1. Configuration: read and validate all environment variables in one place
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	// Initialize Redis Repository
-	repo, err := repository.NewRedisRepository(redisURL, redisPassword, redisDB)
+	repo, err := repository.NewRedisRepository(cfg.RedisURL, cfg.RedisPassword, cfg.RedisDB)
 
 	if err != nil {
 		log.Fatalf("Failed to connect Redis: %v", err)
@@ -69,7 +40,7 @@ func main() {
 	crypterStrategy := &crypter.SIOCrypter{}
 
 	// Injecting Repository and Crypter Strategy into the Service
-	secretService := service.NewSecretDataService(repo, crypterStrategy, masterKey)
+	secretService := service.NewSecretDataService(repo, crypterStrategy, cfg.MasterKey)
 
 	// Injecting Service into the Controller
 	dataController := controller.NewDataController(secretService)
@@ -85,13 +56,13 @@ func main() {
 	router.GET("/health", dataController.HealthCheck)
 
 	srv := &http.Server{
-		Addr:    ":" + port,
+		Addr:    ":" + cfg.Port,
 		Handler: router,
 	}
 
 	// Start server in a goroutine
 	go func() {
-		log.Printf("Server starting on port %s", port)
+		log.Printf("Server starting on port %s", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server failed: %v", err)
 		}
