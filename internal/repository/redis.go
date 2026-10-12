@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -82,7 +83,10 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 	// Fetch metadata from Redis
 	val, err := r.client.Get(ctx, id).Result()
 	if err != nil {
-		return nil, nil, fmt.Errorf("metadata not found or expired: %w", err)
+		if errors.Is(err, redis.Nil) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("failed to fetch metadata from redis: %w", err)
 	}
 
 	var data model.SecretData
@@ -94,6 +98,9 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
 	file, err := os.Open(filePath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, ErrNotFound
+		}
 		return nil, nil, fmt.Errorf("encrypted file missing on disk: %w", err)
 	}
 

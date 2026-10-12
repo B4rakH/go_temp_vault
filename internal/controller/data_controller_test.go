@@ -13,6 +13,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/controller"
@@ -43,51 +44,97 @@ func setupTestRouter() (*gin.Engine, *miniredis.Miniredis) {
 	r := gin.Default()
 	r.POST("/secrets", dataController.CreateSecretData)
 	r.GET("/secrets/:id", dataController.GetSecretData)
+	r.GET("/health", dataController.HealthCheck)
 
 	return r, mr
 }
 
-func TestCreateSecretData_Success(t *testing.T) {
-	router, mockRedis := setupTestRouter()
-	defer mockRedis.Close() // Clean up the memory Redis after the test
-
-	// 1. Create a simulated multipart/form-data payload
+func createMultipartRequest(t *testing.T, filename, content, duration, durationType, burnAfterRead string) (*http.Request, string) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	// Add file
-	part, err := writer.CreateFormFile("file", "top_secret.txt")
-	assert.NoError(t, err)
-	_, err = io.WriteString(part, "This is a very secret message!")
-	assert.NoError(t, err)
+	if filename != "" {
+		part, err := writer.CreateFormFile("file", filename)
+		require.NoError(t, err)
+		_, err = io.WriteString(part, content)
+		require.NoError(t, err)
+	}
 
-	// Add form fields
-	_ = writer.WriteField("duration", "10")
-	_ = writer.WriteField("duration_type", "minute")
-	_ = writer.WriteField("burn_after_read", "true")
-	writer.Close() // Don't forget to close to write the boundary
+	if duration != "" {
+		_ = writer.WriteField("duration", duration)
+	}
+	if durationType != "" {
+		_ = writer.WriteField("duration_type", durationType)
+	}
+	if burnAfterRead != "" {
+		_ = writer.WriteField("burn_after_read", burnAfterRead)
+	}
+	require.NoError(t, writer.Close())
 
-	// 2. Create a mock HTTP Request
 	req, err := http.NewRequest(http.MethodPost, "/secrets", body)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	// 3. Create a ResponseRecorder to capture the output
-	w := httptest.NewRecorder()
+	return req, writer.FormDataContentType()
+}
 
-	// 4. Fire the request into the Gin router
+func TestCreateSecretData_Success(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	req, _ := createMultipartRequest(t, "top_secret.txt", "This is a very secret message!", "10", "minute", "true")
+	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	// 5. Assertions
 	assert.Equal(t, http.StatusCreated, w.Code, "Expected 201 Created")
 
-	// Parse JSON response
 	var response map[string]string
-	err = json.Unmarshal(w.Body.Bytes(), &response)
+	err := json.Unmarshal(w.Body.Bytes(), &response)
 	assert.NoError(t, err)
 
 	assert.NotEmpty(t, response["id"], "Expected an ID to be returned")
 	assert.Equal(t, "Secret created successfully", response["message"])
+}
+
+func TestCreateSecretData_MissingFile(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	// Omit file
+	req, _ := createMultipartRequest(t, "", "", "10", "minute", "true")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	var response map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.Contains(t, response["error"], "File is required")
+}
+
+func TestCreateSecretData_TTLTooLong(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	// 31 days exceeds MaxTTLDays (30)
+	req, _ := createMultipartRequest(t, "file.txt", "content", "31", "day", "false")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	var response map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.Contains(t, response["error"], "must not exceed 30 days")
+}
+
+func TestCreateSecretData_InvalidDurationType(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	req, _ := createMultipartRequest(t, "file.txt", "content", "10", "invalid_unit", "false")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestGetSecretData_BurnAfterRead(t *testing.T) {
@@ -95,35 +142,19 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 	defer mockRedis.Close()
 
 	// --- STEP 1: Upload the Data (POST) ---
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-
 	originalContent := "This message will self-destruct in 3... 2... 1..."
-	part, err := writer.CreateFormFile("file", "mission_impossible.txt")
-	assert.NoError(t, err)
-	_, err = io.WriteString(part, originalContent)
-	assert.NoError(t, err)
-
-	_ = writer.WriteField("duration", "10")
-	_ = writer.WriteField("duration_type", "minute")
-	_ = writer.WriteField("burn_after_read", "true") // Critical Parameter
-	writer.Close()
-
-	reqPost, err := http.NewRequest(http.MethodPost, "/secrets", body)
-	assert.NoError(t, err)
-	reqPost.Header.Set("Content-Type", writer.FormDataContentType())
+	reqPost, _ := createMultipartRequest(t, "mission_impossible.txt", originalContent, "10", "minute", "true")
 
 	wPost := httptest.NewRecorder()
 	router.ServeHTTP(wPost, reqPost)
 
-	// Verify creation and extract ID
 	assert.Equal(t, http.StatusCreated, wPost.Code)
 	var postResponse map[string]string
-	err = json.Unmarshal(wPost.Body.Bytes(), &postResponse)
+	err := json.Unmarshal(wPost.Body.Bytes(), &postResponse)
 	assert.NoError(t, err)
-	
+
 	secretID := postResponse["id"]
-	assert.NotEmpty(t, secretID, "ID should not be empty")
+	assert.NotEmpty(t, secretID)
 
 	// --- STEP 2: First Read (GET) - Should Succeed ---
 	reqGet1, err := http.NewRequest(http.MethodGet, "/secrets/"+secretID, nil)
@@ -132,7 +163,6 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 	wGet1 := httptest.NewRecorder()
 	router.ServeHTTP(wGet1, reqGet1)
 
-	// Verify the file was downloaded successfully and content matches the original
 	assert.Equal(t, http.StatusOK, wGet1.Code)
 	assert.Equal(t, originalContent, wGet1.Body.String())
 	assert.Contains(t, wGet1.Header().Get("Content-Disposition"), "mission_impossible.txt")
@@ -146,12 +176,64 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 
 	// Expecting 404 Not Found on the second request
 	assert.Equal(t, http.StatusNotFound, wGet2.Code)
-	
-	// Verify from the bottom layer (Redis) that it's actually deleted
-		exists := mockRedis.Exists(secretID)
-		assert.False(t, exists, "Key should be deleted from Redis")
 
-		// Verify from Disk that the encrypted file is deleted
-		_, err = os.Stat(config.GetStoragePath() + secretID + ".enc")
-		assert.True(t, os.IsNotExist(err), "Encrypted file should be deleted from disk")
+	// Verify from the bottom layer (Redis) that it's actually deleted
+	exists := mockRedis.Exists(secretID)
+	assert.False(t, exists, "Key should be deleted from Redis")
+
+	// Verify from Disk that the encrypted file is deleted
+	_, err = os.Stat(config.GetStoragePath() + secretID + ".enc")
+	assert.True(t, os.IsNotExist(err), "Encrypted file should be deleted from disk")
+}
+
+func TestGetSecretData_NotFound(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	req, err := http.NewRequest(http.MethodGet, "/secrets/non-existent-secret-uuid", nil)
+	assert.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	var response map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.Equal(t, "Secret not found or has expired", response["error"])
+}
+
+func TestGetSecretData_DatabaseFailureReturns500(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+
+	// Simulate Redis server shutdown / network failure
+	mockRedis.Close()
+
+	req, err := http.NewRequest(http.MethodGet, "/secrets/any-id", nil)
+	assert.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	// Crucial: Must return 500 Internal Server Error, NOT 404 Not Found!
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	var response map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.Equal(t, "Failed to retrieve secret. Please try again later.", response["error"])
+}
+
+func TestHealthCheck_Endpoints(t *testing.T) {
+	router, mockRedis := setupTestRouter()
+	defer mockRedis.Close()
+
+	// 1. Healthy state
+	req, _ := http.NewRequest(http.MethodGet, "/health", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	// 2. Unhealthy state (Redis down)
+	mockRedis.Close()
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req)
+	assert.Equal(t, http.StatusServiceUnavailable, w2.Code)
 }

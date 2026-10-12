@@ -23,14 +23,14 @@ type SecretData struct {
 	CreatedAt    time.Time    `json:"created_at"`
 	ExpiresAt    time.Time    `json:"expires_at"`
 	Duration     int          `json:"duration"`
-	DurationType DurationType `json:"duration_type,omitempty" binding:"omitempty,oneof=day hour minute second"`
+	DurationType DurationType `json:"duration_type,omitempty" binding:"omitempty,oneof=day hour minute"`
 }
 
 // CreateSecretDataRequest DTO for POST /api/v1/secrets
 type CreateSecretDataRequest struct {
 	BurnAfterRead bool        `form:"burn_after_read,omitempty"`
 	Duration     int          `form:"duration,omitempty"`
-	DurationType DurationType `form:"duration_type,omitempty" binding:"omitempty,oneof=day hour minute second"`
+	DurationType DurationType `form:"duration_type,omitempty" binding:"omitempty,oneof=day hour minute"`
 }
 
 // ToSecretData converts CreateSecretDataRequest to SecretData domain model

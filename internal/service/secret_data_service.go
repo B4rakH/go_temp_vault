@@ -97,24 +97,32 @@ func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*m
 	return secretData, wrapper, nil
 }
 
-func calculateTTL(count int, durationType model.DurationType) (time.Duration, error) {
+// ValidationError represents client-side input validation errors that result in HTTP 400 Bad Request.
+type ValidationError struct {
+	Message string
+}
 
+func (e *ValidationError) Error() string {
+	return e.Message
+}
+
+func calculateTTL(count int, durationType model.DurationType) (time.Duration, error) {
 	if count <= 0 {
-		return 0, fmt.Errorf("duration must be a positive number")
+		return 0, &ValidationError{Message: "duration must be a positive number"}
 	}
 
 	duration := time.Duration(count)
 
 	var ttl time.Duration
 	switch durationType {
-		case model.Minute:
-			ttl = duration * time.Minute
-		case model.Hour:
-			ttl = duration * time.Hour
-		case model.Day:
-			ttl = duration * 24 * time.Hour
-		default:
-			return 0, fmt.Errorf("invalid duration unit")
+	case model.Minute:
+		ttl = duration * time.Minute
+	case model.Hour:
+		ttl = duration * time.Hour
+	case model.Day:
+		ttl = duration * 24 * time.Hour
+	default:
+		return 0, &ValidationError{Message: "invalid duration unit (must be minute, hour, or day)"}
 	}
 
 	// Validate TTL bounds
@@ -122,10 +130,14 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 	maxTTL := time.Duration(config.MaxTTLDays) * 24 * time.Hour
 
 	if ttl < minTTL {
-		return 0, fmt.Errorf("secret lifetime must be at least %d minute(s)", config.MinTTLMinutes)
+		return 0, &ValidationError{
+			Message: fmt.Sprintf("secret lifetime must be at least %d minute(s)", config.MinTTLMinutes),
+		}
 	}
 	if ttl > maxTTL {
-		return 0, fmt.Errorf("secret lifetime must not exceed %d days", config.MaxTTLDays)
+		return 0, &ValidationError{
+			Message: fmt.Sprintf("secret lifetime must not exceed %d days", config.MaxTTLDays),
+		}
 	}
 
 	return ttl, nil

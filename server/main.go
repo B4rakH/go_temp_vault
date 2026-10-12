@@ -37,7 +37,7 @@ func main() {
 	worker.StartExpirationListener(repo.GetClient())
 
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
-	defer cancelWorkers()
+	defer cancelWorkers() // Cancel worker at the end of the main function
 	worker.StartOrphanCleaner(workerCtx, repo.GetClient(), cfg.StoragePath)
 
 	// Strategy Selection
