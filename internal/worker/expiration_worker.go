@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"go_temp_vault/internal/config"
 	"log"
 	"os"
@@ -13,13 +14,15 @@ import (
 // StartExpirationListener listens for Redis key expiration events
 // and deletes the corresponding encrypted file from the disk.
 func StartExpirationListener(rdb *redis.Client) {
-	// Subscribe to expiration events on database 0
-	pubsub := rdb.Subscribe(context.Background(), "__keyevent@0__:expired")
+	// Subscribe to expiration events on the same database the client uses.
+	// Deriving it from the client keeps the worker in sync with REDIS_DB.
+	channel := expiredEventChannel(rdb.Options().DB)
+	pubsub := rdb.Subscribe(context.Background(), channel)
 
 	// Run the listener in a background goroutine
 	go func() {
 		defer pubsub.Close()
-		log.Println("Expiration worker is active and listening...")
+		log.Printf("Expiration worker is active and listening on %s", channel)
 
 		ch := pubsub.Channel()
 		for msg := range ch {
@@ -36,4 +39,10 @@ func StartExpirationListener(rdb *redis.Client) {
 			}
 		}
 	}()
+}
+
+// expiredEventChannel returns the keyevent channel Redis publishes to
+// when a key expires in the given database.
+func expiredEventChannel(db int) string {
+	return fmt.Sprintf("__keyevent@%d__:expired", db)
 }

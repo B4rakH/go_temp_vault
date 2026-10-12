@@ -33,8 +33,12 @@ func main() {
 		log.Fatalf("Failed to connect Redis: %v", err)
 	}
 
-	// Start background worker for expiration cleanup
+	// Start background workers
 	worker.StartExpirationListener(repo.GetClient())
+
+	workerCtx, cancelWorkers := context.WithCancel(context.Background())
+	defer cancelWorkers()
+	worker.StartOrphanCleaner(workerCtx, repo.GetClient(), cfg.StoragePath)
 
 	// Strategy Selection
 	crypterStrategy := &crypter.SIOCrypter{}
@@ -75,6 +79,9 @@ func main() {
 	<-quit
 
 	log.Println("Shutting down server...")
+
+	// Cancel background workers
+	cancelWorkers()
 
 	// Give in-flight requests 5 seconds to complete
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
