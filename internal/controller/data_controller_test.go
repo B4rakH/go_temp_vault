@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -226,7 +228,7 @@ func TestGetSecretData_NotFound(t *testing.T) {
 	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
-	req, err := http.NewRequest(http.MethodGet, "/secrets/non-existent-secret-uuid", nil)
+	req, err := http.NewRequest(http.MethodGet, "/secrets/"+uuid.NewString(), nil)
 	assert.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -244,7 +246,7 @@ func TestGetSecretData_DatabaseFailureReturns500(t *testing.T) {
 	// Simulate Redis server shutdown / network failure
 	mockRedis.Close()
 
-	req, err := http.NewRequest(http.MethodGet, "/secrets/any-id", nil)
+	req, err := http.NewRequest(http.MethodGet, "/secrets/"+uuid.NewString(), nil)
 	assert.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -525,4 +527,65 @@ func TestCreateSecretData_DefaultLifetimeIs24Hours(t *testing.T) {
 	id := postSecret(t, router, req)
 
 	assert.Equal(t, 24*time.Hour, mockRedis.TTL(id))
+}
+
+// TestGetSecretData_ServedAsSafeAttachment: an uploaded HTML file must never be
+// rendered by the browser on our origin (stored XSS). It is served as a download,
+// MIME sniffing is disabled, and any rendering is sandboxed.
+func TestGetSecretData_ServedAsSafeAttachment(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	html := "<html><body><script>alert(document.cookie)</script></body></html>"
+	req, _ := createMultipartRequest(t, "evil.html", html, "10", "minute", "false")
+	id := postSecret(t, router, req)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/secrets/"+id, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	disposition := w.Header().Get("Content-Disposition")
+	assert.True(t, strings.HasPrefix(disposition, "attachment"), "got Content-Disposition %q", disposition)
+	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "sandbox", w.Header().Get("Content-Security-Policy"))
+}
+
+// TestGetSecretData_NonASCIIFilenameEncoded: non-ASCII names are encoded per RFC 2231
+// instead of being written raw into the header.
+func TestGetSecretData_NonASCIIFilenameEncoded(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	req, _ := createMultipartRequest(t, "rapor_şubat.txt", "içerik", "10", "minute", "false")
+	id := postSecret(t, router, req)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/secrets/"+id, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	disposition := w.Header().Get("Content-Disposition")
+	_, params, err := mime.ParseMediaType(disposition)
+	require.NoError(t, err, "header must be parseable: %q", disposition)
+	assert.Contains(t, disposition, "filename*=utf-8''", "non-ASCII name must use RFC 2231 encoding")
+	assert.Equal(t, "rapor_şubat.txt", params["filename"])
+}
+
+// TestGetSecretData_MalformedIDReturns400: IDs are UUIDs; anything else is rejected
+// before it reaches Redis or the file system.
+func TestGetSecretData_MalformedIDReturns400(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	for _, id := range []string{
+		"not-a-uuid",
+		"victim.enc",
+		"..",
+		"{" + uuid.NewString() + "}",
+		"urn:uuid:" + uuid.NewString(),
+		strings.ToUpper(uuid.NewString()),
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/secrets/"+id, nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code, "id %q", id)
+	}
 }

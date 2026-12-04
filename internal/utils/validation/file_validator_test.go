@@ -1,7 +1,9 @@
 package validation
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -78,4 +80,18 @@ func TestSanitizeFilename(t *testing.T) {
 	assert.Equal(t, "passwd", SanitizeFilename("../../../etc/passwd"))
 	assert.Equal(t, "malicious.txt", SanitizeFilename("some\r\nfolder/malicious.txt"))
 	assert.Equal(t, "secret_file", SanitizeFilename(""))
+}
+
+func TestSanitizeFilename_LongNamesAreCapped(t *testing.T) {
+	long := strings.Repeat("a", 1000) + ".pdf"
+	got := SanitizeFilename(long)
+	assert.LessOrEqual(t, len(got), 255)
+	assert.True(t, strings.HasSuffix(got, ".pdf"), "extension must be kept, got %q", got)
+
+	// Cutting must not split a multi-byte character.
+	multiByte := strings.Repeat("ş", 300) + ".txt" // "ş" is 2 bytes in UTF-8
+	got = SanitizeFilename(multiByte)
+	assert.LessOrEqual(t, len(got), 255)
+	assert.True(t, utf8.ValidString(got), "result must be valid UTF-8")
+	assert.True(t, strings.HasSuffix(got, ".txt"))
 }

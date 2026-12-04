@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"go_temp_vault/internal/utils/validation"
+
 	"github.com/redis/go-redis/v9"
 )
 
@@ -158,7 +160,8 @@ func (c *OrphanCleaner) CleanOnce(ctx context.Context) (int, error) {
 		}
 
 		secretID := strings.TrimSuffix(fileName, ".enc")
-		if secretID == "" {
+		// Only touch files this service created; anything else in the dir is left alone.
+		if !validation.IsValidID(secretID) {
 			continue
 		}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"strconv"
@@ -231,8 +232,8 @@ func (c *DataController) HealthCheck(ctx *gin.Context) {
 // GET: /api/v1/secrets/:id
 func (c *DataController) GetSecretData(ctx *gin.Context) {
 	id := ctx.Param("id")
-	if id == "" {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "ID parameter is required"})
+	if !validation.IsValidID(id) {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "Invalid secret ID"})
 		return
 	}
 
@@ -252,9 +253,16 @@ func (c *DataController) GetSecretData(ctx *gin.Context) {
 	}
 	defer decryptedStream.Close()
 
-	// Set necessary HTTP headers for file download/viewing
+	// Always serve as a download, never render in the browser: an uploaded HTML or SVG
+	// file must not run scripts on our origin (stored XSS).
+	//  - attachment: the browser saves the file instead of displaying it
+	//  - nosniff: the browser may not guess a more dangerous type than the one we send
+	//  - CSP sandbox: if anything is rendered anyway, it runs with no origin and no scripts
+	// mime.FormatMediaType quotes the filename safely and encodes non-ASCII names (RFC 2231).
 	cleanFilename := validation.SanitizeFilename(data.Filename)
-	ctx.Header("Content-Disposition", "inline; filename=\""+cleanFilename+"\"")
+	ctx.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": cleanFilename}))
+	ctx.Header("X-Content-Type-Options", "nosniff")
+	ctx.Header("Content-Security-Policy", "sandbox")
 
 	// Stream the decrypted data directly to the HTTP response
 	ctx.DataFromReader(

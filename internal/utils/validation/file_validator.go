@@ -67,5 +67,20 @@ func SanitizeFilename(filename string) string {
 	if clean == "" || clean == "." {
 		return "secret_file"
 	}
+
+	// Cap the length (most file systems allow 255 bytes) so a huge name cannot blow
+	// up the Content-Disposition header. Keep a normal-looking extension.
+	if len(clean) > maxFilenameBytes {
+		ext := filepath.Ext(clean)
+		if len(ext) > 16 {
+			ext = ""
+		}
+		base := clean[:maxFilenameBytes-len(ext)]
+		// The byte cut may split a multi-byte character; drop the broken tail.
+		clean = strings.ToValidUTF8(base, "") + ext
+	}
 	return clean
 }
+
+// maxFilenameBytes is the longest filename kept, in bytes.
+const maxFilenameBytes = 255

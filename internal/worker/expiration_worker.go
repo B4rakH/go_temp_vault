@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"go_temp_vault/internal/utils/validation"
+
 	"github.com/redis/go-redis/v9"
 )
 
@@ -25,17 +27,8 @@ func StartExpirationListener(rdb *redis.Client, storagePath string) {
 
 		ch := pubsub.Channel()
 		for msg := range ch {
-			// msg.Payload contains the expired ID
-			expiredID := msg.Payload
-
-			filePath := filepath.Join(storagePath, expiredID+".enc")
-
-			// Attempt to delete the file
-			if err := os.Remove(filePath); err == nil {
-				log.Printf("Deleted expired file from disk: %s", expiredID)
-			} else if !os.IsNotExist(err) {
-				log.Printf("Failed to delete file %s: %v", expiredID, err)
-			}
+			// msg.Payload contains the expired key, which is the secret ID
+			removeExpiredFile(storagePath, msg.Payload)
 		}
 	}()
 }
@@ -44,4 +37,21 @@ func StartExpirationListener(rdb *redis.Client, storagePath string) {
 // when a key expires in the given database.
 func expiredEventChannel(db int) string {
 	return fmt.Sprintf("__keyevent@%d__:expired", db)
+}
+
+// removeExpiredFile deletes the encrypted file of an expired secret.
+// Any key in the Redis DB can expire, so payloads that are not secret IDs are
+// ignored: they must never be turned into a file path.
+func removeExpiredFile(storagePath, expiredID string) {
+	if !validation.IsValidID(expiredID) {
+		return
+	}
+
+	filePath := filepath.Join(storagePath, expiredID+".enc")
+
+	if err := os.Remove(filePath); err == nil {
+		log.Printf("Deleted expired file from disk: %s", expiredID)
+	} else if !os.IsNotExist(err) {
+		log.Printf("Failed to delete file %s: %v", expiredID, err)
+	}
 }
