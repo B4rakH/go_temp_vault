@@ -13,7 +13,6 @@ import (
 	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 
-	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -54,9 +53,9 @@ func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encr
 
 	// Stream the encrypted data directly to the disk
 	_, err = io.Copy(file, encryptedStream)
-	
+
 	// Close the file explicitly after copying
-	file.Close() 
+	file.Close()
 
 	if err != nil {
 		// Rollback: delete the corrupted/incomplete file
@@ -116,7 +115,7 @@ func (r *RedisRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	// Remove from Disk
-	
+
 	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
 	if err := os.Remove(filePath); err != nil {
 		return err
@@ -129,6 +128,6 @@ func (r *RedisRepository) GetClient() *redis.Client {
 	return r.client
 }
 
-func (r *RedisRepository) HealthCheck(ctx *gin.Context) error {
+func (r *RedisRepository) HealthCheck(ctx context.Context) error {
 	return r.GetClient().Ping(ctx).Err()
 }

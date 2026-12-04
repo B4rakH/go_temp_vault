@@ -11,7 +11,6 @@ import (
 	"log"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
@@ -24,26 +23,25 @@ type streamWrapper struct {
 }
 
 type SecretDataService struct {
-	repo    repository.SecretDataRepository
-	crypter crypter.StreamCrypter
+	repo      repository.SecretDataRepository
+	crypter   crypter.StreamCrypter
 	masterKey []byte
 }
 
 func NewSecretDataService(repo repository.SecretDataRepository,
-	 crypter crypter.StreamCrypter,
-	 masterKey []byte) *SecretDataService {
-	
-	
+	crypter crypter.StreamCrypter,
+	masterKey []byte) *SecretDataService {
+
 	return &SecretDataService{
-		repo:    repo,
-		crypter: crypter,
+		repo:      repo,
+		crypter:   crypter,
 		masterKey: masterKey,
 	}
 }
 
-func (self *SecretDataService) CreateSecretData(ctx context.Context, data *model.SecretData, plainStream io.Reader) (string, error) {
+func (s *SecretDataService) CreateSecretData(ctx context.Context, data *model.SecretData, plainStream io.Reader) (string, error) {
 
-// 1. Generate unique identifier and timestamps
+	// 1. Generate unique identifier and timestamps
 	data.ID = uuid.New().String()
 	data.CreatedAt = time.Now()
 
@@ -54,42 +52,42 @@ func (self *SecretDataService) CreateSecretData(ctx context.Context, data *model
 	data.ExpiresAt = data.CreatedAt.Add(ttl)
 
 	// 2. Wrap the plain stream with the encryption stream
-	encryptedStream, err := self.crypter.EncryptStream(plainStream, self.masterKey)
+	encryptedStream, err := s.crypter.EncryptStream(plainStream, s.masterKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to initialize encryption stream: %w", err)
 	}
 
 	// 3. Pass the encrypted stream to the repository to be written to disk
-	if err := self.repo.Save(ctx, data, encryptedStream, ttl); err != nil {
+	if err := s.repo.Save(ctx, data, encryptedStream, ttl); err != nil {
 		return "", err
 	}
 
 	return data.ID, nil
 }
 
-func (self *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.SecretData, io.ReadCloser, error) {
+func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.SecretData, io.ReadCloser, error) {
 
-	secretData, encryptedStream, err := self.repo.Get(ctx, id)
+	secretData, encryptedStream, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	decryptedReader, err := self.crypter.DecryptStream(encryptedStream, self.masterKey)
+	decryptedReader, err := s.crypter.DecryptStream(encryptedStream, s.masterKey)
 	if err != nil {
-			// Close the stream and delete the file if decryption fails, to prevent orphaned encrypted files
-			encryptedStream.Close()
-			return nil, nil, fmt.Errorf("failed to initialize decryption stream: %w", err)
-		}
+		// Close the stream and delete the file if decryption fails, to prevent orphaned encrypted files
+		encryptedStream.Close()
+		return nil, nil, fmt.Errorf("failed to initialize decryption stream: %w", err)
+	}
 
 	// Note: The file cannot be strictly removed here because we haven't streamed it
 	// to the HTTP Client yet. Deletion will trigger precisely when the HTTP request
 	// ends by the wrapper's customized Close() method.
 	// Package the decrypted reader and the file closer together
-	
+
 	wrapper := &streamWrapper{
 		Reader:  decryptedReader, // Read from the crypto layer
 		Closer:  encryptedStream, // Close the actual file on disk
-		service: self,
+		service: s,
 		dataID:  secretData.ID,
 		burn:    secretData.BurnAfterRead,
 	}
@@ -159,6 +157,6 @@ func (sw *streamWrapper) Close() error {
 	return err
 }
 
-func (self *SecretDataService) HealthCheck(ctx *gin.Context) error {
-	return self.repo.HealthCheck(ctx)
+func (s *SecretDataService) HealthCheck(ctx context.Context) error {
+	return s.repo.HealthCheck(ctx)
 }

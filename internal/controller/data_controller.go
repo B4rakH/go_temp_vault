@@ -26,7 +26,7 @@ func NewDataController(service *service.SecretDataService) *DataController {
 }
 
 // POST: /api/v1/secrets
-func (self *DataController) CreateSecretData(ctx *gin.Context) {
+func (c *DataController) CreateSecretData(ctx *gin.Context) {
 	var req model.CreateSecretDataRequest
 
 	// Bind form fields from multipart/form-data (duration, duration_type, burn_after_read)
@@ -88,7 +88,7 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 	secretData.FileSize = fileHeader.Size
 
 	// Call the Service Layer (Pass the stream)
-	id, err := self.service.CreateSecretData(ctx.Request.Context(), secretData, fileStream)
+	id, err := c.service.CreateSecretData(ctx.Request.Context(), secretData, fileStream)
 	if err != nil {
 		var valErr *service.ValidationError
 		if errors.As(err, &valErr) {
@@ -110,8 +110,8 @@ func (self *DataController) CreateSecretData(ctx *gin.Context) {
 }
 
 // GET: /health
-func (self *DataController) HealthCheck(ctx *gin.Context) {
-	err := self.service.HealthCheck(ctx)
+func (c *DataController) HealthCheck(ctx *gin.Context) {
+	err := c.service.HealthCheck(ctx.Request.Context())
 	if err != nil {
 		log.Printf("[WARN] Healthcheck failed (Redis disconnected): %v", err)
 		// 503 Service Unavailable: Redis is down
@@ -129,7 +129,7 @@ func (self *DataController) HealthCheck(ctx *gin.Context) {
 }
 
 // GET: /api/v1/secrets/:id
-func (self *DataController) GetSecretData(ctx *gin.Context) {
+func (c *DataController) GetSecretData(ctx *gin.Context) {
 	id := ctx.Param("id")
 	if id == "" {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "ID parameter is required"})
@@ -137,7 +137,7 @@ func (self *DataController) GetSecretData(ctx *gin.Context) {
 	}
 
 	// Call the Service Layer to get metadata and the decrypted stream
-	data, decryptedStream, err := self.service.GetSecretData(ctx.Request.Context(), id)
+	data, decryptedStream, err := c.service.GetSecretData(ctx.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			// Secret expired, burned, or never existed -> 404 Not Found
