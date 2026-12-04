@@ -33,11 +33,10 @@ func main() {
 		log.Fatalf("Failed to connect Redis: %v", err)
 	}
 
-	// Start background workers
-	worker.StartExpirationListener(repo.GetClient(), cfg.StoragePath)
-
+	// Start background workers; both stop when workerCtx is cancelled
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
-	defer cancelWorkers() // Cancel worker at the end of the main function
+	defer cancelWorkers()
+	listenerDone := worker.StartExpirationListener(workerCtx, repo.GetClient(), cfg.StoragePath)
 	worker.StartOrphanCleaner(workerCtx, repo.GetClient(), cfg.StoragePath)
 
 	// Strategy Selection
@@ -62,6 +61,12 @@ func main() {
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,
 		Handler: router,
+		// Clients must send request headers within 10s (protects against Slowloris).
+		ReadHeaderTimeout: 10 * time.Second,
+		// Idle keep-alive connections are closed after 2 minutes.
+		IdleTimeout: 120 * time.Second,
+		// No ReadTimeout/WriteTimeout: uploads and downloads of up to 5 GB are legitimate
+		// and can take a long time on slow connections.
 	}
 
 	// Start server in a goroutine
@@ -80,16 +85,16 @@ func main() {
 
 	log.Println("Shutting down server...")
 
-	// Cancel background workers
-	cancelWorkers()
-
-	// Give in-flight requests 5 seconds to complete
+	// Stop accepting requests and give in-flight requests 5 seconds to complete
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+		log.Printf("Server forced to shutdown: %v", err)
 	}
+
+	// Then stop the background workers and wait for the expiration listener
+	cancelWorkers()
+	<-listenerDone
 
 	log.Println("Server exited cleanly")
 }
