@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/controller"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
@@ -26,6 +29,12 @@ import (
 // setupTestRouter initializes the dependencies and returns a Gin engine for testing,
 // the in-memory Redis server, and the temporary storage directory used for encrypted files.
 func setupTestRouter(t *testing.T) (*gin.Engine, *miniredis.Miniredis, string) {
+	t.Helper()
+	return setupTestRouterWithLimit(t, config.MaxRequestBodySize)
+}
+
+// setupTestRouterWithLimit is setupTestRouter with a custom upload size limit.
+func setupTestRouterWithLimit(t *testing.T, maxUploadBytes int64) (*gin.Engine, *miniredis.Miniredis, string) {
 	t.Helper()
 
 	// 1. Start an in-memory Redis server
@@ -43,7 +52,7 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *miniredis.Miniredis, string) {
 	secretService := service.NewSecretDataService(repo, streamCrypter, dummyKey)
 
 	// 4. Initialize Controller & Router
-	dataController := controller.NewDataController(secretService)
+	dataController := controller.NewDataController(secretService, maxUploadBytes)
 	gin.SetMode(gin.TestMode) // Suppresses Gin's debug logs during tests
 	r := gin.Default()
 	r.POST("/secrets", dataController.CreateSecretData)
@@ -53,16 +62,11 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *miniredis.Miniredis, string) {
 	return r, mr, storageDir
 }
 
+// createMultipartRequest builds an upload request. Form fields are written before
+// the file part, as the streaming upload handler requires.
 func createMultipartRequest(t *testing.T, filename, content, duration, durationType, burnAfterRead string) (*http.Request, string) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
-
-	if filename != "" {
-		part, err := writer.CreateFormFile("file", filename)
-		require.NoError(t, err)
-		_, err = io.WriteString(part, content)
-		require.NoError(t, err)
-	}
 
 	if duration != "" {
 		_ = writer.WriteField("duration", duration)
@@ -72,6 +76,13 @@ func createMultipartRequest(t *testing.T, filename, content, duration, durationT
 	}
 	if burnAfterRead != "" {
 		_ = writer.WriteField("burn_after_read", burnAfterRead)
+	}
+
+	if filename != "" {
+		part, err := writer.CreateFormFile("file", filename)
+		require.NoError(t, err)
+		_, err = io.WriteString(part, content)
+		require.NoError(t, err)
 	}
 	require.NoError(t, writer.Close())
 
@@ -317,4 +328,188 @@ func TestGetSecretData_BurnAfterRead_Concurrent(t *testing.T) {
 	assert.False(t, mockRedis.Exists(secretID), "key should be deleted from Redis")
 	_, err := os.Stat(filepath.Join(storageDir, secretID+".enc"))
 	assert.True(t, os.IsNotExist(err), "encrypted file should be deleted from disk")
+}
+
+// postSecret uploads a request and returns the created secret ID.
+func postSecret(t *testing.T, router *gin.Engine, req *http.Request) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	var response map[string]string
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	return response["id"]
+}
+
+// TestCreateSecretData_SmallTextFileContentType checks that content type detection
+// only looks at the bytes actually read, and that FileSize is the real plaintext size.
+func TestCreateSecretData_SmallTextFileContentType(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	const content = "hello world"
+	req, _ := createMultipartRequest(t, "note.txt", content, "10", "minute", "false")
+	id := postSecret(t, router, req)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/secrets/"+id, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain"),
+		"got Content-Type %q", w.Header().Get("Content-Type"))
+	assert.Equal(t, strconv.Itoa(len(content)), w.Header().Get("Content-Length"))
+	assert.Equal(t, content, w.Body.String())
+}
+
+// TestCreateSecretData_FieldAfterFileRejected makes sure a field sent after the file
+// (for example burn_after_read) is not silently ignored: the upload is rejected and
+// nothing is stored.
+func TestCreateSecretData_FieldAfterFileRejected(t *testing.T) {
+	router, mockRedis, storageDir := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("file", "late.txt")
+	require.NoError(t, err)
+	_, _ = io.WriteString(part, "secret content")
+	require.NoError(t, writer.WriteField("burn_after_read", "true"))
+	require.NoError(t, writer.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/secrets", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "before the file")
+	assert.Empty(t, mockRedis.Keys(), "no secret metadata may be stored")
+	entries, err := os.ReadDir(storageDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "no encrypted file may be left on disk")
+}
+
+// TestCreateSecretData_LargeUploadWritesNoTempFiles uploads a file bigger than Gin's
+// 32 MB in-memory multipart limit and checks that no plaintext temp file is created.
+func TestCreateSecretData_LargeUploadWritesNoTempFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, tempDir) // os.TempDir() now points at an empty, isolated folder
+	}
+
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	// Stream a 40 MB body through a pipe so the test doesn't hold it in memory.
+	pr, pw := io.Pipe()
+	defer pr.Close() // unblocks the writer goroutine if the handler returns early
+	writer := multipart.NewWriter(pw)
+	go func() {
+		_ = writer.WriteField("duration", "10")
+		_ = writer.WriteField("duration_type", "minute")
+		part, err := writer.CreateFormFile("file", "big.bin")
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		chunk := bytes.Repeat([]byte{0xAB}, 1<<20)
+		for i := 0; i < 40; i++ {
+			if _, err := part.Write(chunk); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}
+		pw.CloseWithError(writer.Close())
+	}()
+
+	req := httptest.NewRequest(http.MethodPost, "/secrets", pr)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	leaked, err := filepath.Glob(filepath.Join(tempDir, "multipart-*"))
+	require.NoError(t, err)
+	assert.Empty(t, leaked, "plaintext upload must never be spooled to a temp file")
+}
+
+// TestCreateSecretData_TooLargeReturns413 checks the upload limit: an oversized body is
+// rejected with 413 and the partially written encrypted file is removed.
+func TestCreateSecretData_TooLargeReturns413(t *testing.T) {
+	router, mockRedis, storageDir := setupTestRouterWithLimit(t, 8<<10) // 8 KB limit
+	defer mockRedis.Close()
+
+	oversized := strings.Repeat("x", 64<<10) // 64 KB file
+	req, _ := createMultipartRequest(t, "big.txt", oversized, "10", "minute", "false")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+	assert.Empty(t, mockRedis.Keys(), "no secret metadata may be stored")
+	entries, err := os.ReadDir(storageDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "partial encrypted file must be removed")
+}
+
+// TestCreateSecretData_DeclaredTooLargeRejectedEarly checks that a request whose
+// Content-Length is already over the limit is rejected before anything is stored.
+func TestCreateSecretData_DeclaredTooLargeRejectedEarly(t *testing.T) {
+	router, mockRedis, storageDir := setupTestRouterWithLimit(t, 8<<10)
+	defer mockRedis.Close()
+
+	req, _ := createMultipartRequest(t, "small.txt", "tiny", "10", "minute", "false")
+	req.ContentLength = 1 << 30 // client declares 1 GB
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	entries, err := os.ReadDir(storageDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// TestCreateSecretData_TruncatedUploadRejected sends a body that stops in the middle of
+// the file part (no closing boundary). The partial upload must not be stored.
+func TestCreateSecretData_TruncatedUploadRejected(t *testing.T) {
+	router, mockRedis, storageDir := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	require.NoError(t, writer.WriteField("duration", "10"))
+	part, err := writer.CreateFormFile("file", "cut.txt")
+	require.NoError(t, err)
+	_, _ = io.WriteString(part, "the first half of a file") // no writer.Close(): body is cut off
+
+	req := httptest.NewRequest(http.MethodPost, "/secrets", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Empty(t, mockRedis.Keys(), "no secret metadata may be stored")
+	entries, err := os.ReadDir(storageDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "no encrypted file may be left on disk")
+}
+
+// TestCreateSecretData_TextFieldNamedFileRejected: a plain field called "file"
+// (no filename) is not an upload.
+func TestCreateSecretData_TextFieldNamedFileRejected(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	require.NoError(t, writer.WriteField("file", "not really a file"))
+	require.NoError(t, writer.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/secrets", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "File is required")
+	assert.Empty(t, mockRedis.Keys())
 }

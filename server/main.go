@@ -47,7 +47,7 @@ func main() {
 	secretService := service.NewSecretDataService(repo, crypterStrategy, cfg.MasterKey)
 
 	// Injecting Service into the Controller
-	dataController := controller.NewDataController(secretService)
+	dataController := controller.NewDataController(secretService, config.MaxRequestBodySize)
 
 	router := gin.Default()
 

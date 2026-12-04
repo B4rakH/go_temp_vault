@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	// Maximum allowed upload size (100 MB)
-	MaxFileSize = 100 << 20
+	// MaxFileSize is the largest file a client may upload (5 GB).
+	MaxFileSize = 5 << 30
+	// MaxRequestBodySize is MaxFileSize plus headroom for multipart headers and form fields.
+	MaxRequestBodySize = MaxFileSize + 1<<20
 	// Maximum secret lifetime in days
 	MaxTTLDays = 30
 	// Minimum secret lifetime in minutes

@@ -1,105 +1,146 @@
 package controller
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"strconv"
+	"strings"
+
 	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
 	"go_temp_vault/internal/utils/validation"
-	"io"
-	"log"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
 
 type DataController struct {
-	service *service.SecretDataService
+	service        *service.SecretDataService
+	maxUploadBytes int64
 }
 
-func NewDataController(service *service.SecretDataService) *DataController {
+// NewDataController creates the HTTP handlers. maxUploadBytes caps the size of an
+// upload request body; larger requests are rejected with 413.
+func NewDataController(service *service.SecretDataService, maxUploadBytes int64) *DataController {
 	return &DataController{
-		service: service,
+		service:        service,
+		maxUploadBytes: maxUploadBytes,
 	}
 }
+
+// maxFieldLength is the longest value accepted for a text form field.
+const maxFieldLength = 64
 
 // POST: /api/v1/secrets
+//
+// The multipart body is read as a stream: the file part is encrypted and written to
+// disk while it arrives, so plaintext never touches a temp file and memory use stays
+// flat for any size. Because of that, the form fields (duration, duration_type,
+// burn_after_read) must come BEFORE the file part.
 func (c *DataController) CreateSecretData(ctx *gin.Context) {
+	// Reject a declared oversized body up front instead of encrypting 5 GB first.
+	// Chunked requests (ContentLength -1) are still capped by MaxBytesReader below.
+	if ctx.Request.ContentLength > c.maxUploadBytes {
+		respondTooLarge(ctx)
+		return
+	}
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, c.maxUploadBytes)
+
+	reader, err := ctx.Request.MultipartReader()
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "Request must be multipart/form-data"})
+		return
+	}
+
 	var req model.CreateSecretDataRequest
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			ctx.JSON(http.StatusBadRequest, gin.H{"error": "File is required"})
+			return
+		}
+		if err != nil {
+			respondUploadReadError(ctx, err)
+			return
+		}
 
-	// Bind form fields from multipart/form-data (duration, duration_type, burn_after_read)
-	if err := ctx.ShouldBind(&req); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "Invalid form parameters: " + err.Error()})
+		if part.FormName() == "file" {
+			if part.FileName() == "" {
+				// A plain text field named "file" is not a file upload.
+				ctx.JSON(http.StatusBadRequest, gin.H{"error": "File is required"})
+				return
+			}
+			c.storeUploadedFile(ctx, reader, part, req)
+			return
+		}
+
+		if err := setFormField(&req, part); err != nil {
+			ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+}
+
+// storeUploadedFile validates the file part and streams it into the service.
+func (c *DataController) storeUploadedFile(ctx *gin.Context, reader *multipart.Reader, part *multipart.Part, req model.CreateSecretDataRequest) {
+	// Detect the content type from the first bytes without consuming them.
+	// Peek returns fewer bytes (and io.EOF) for small files; only real bytes are inspected.
+	fileStream := bufio.NewReaderSize(part, 512)
+	head, err := fileStream.Peek(512)
+	if err != nil && err != io.EOF {
+		respondUploadReadError(ctx, err)
 		return
 	}
-
-	// Extract the file from the multipart form ("file" is the field name)
-	fileHeader, err := ctx.FormFile("file")
-	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "File is required"})
-		return
-	}
-
-	// Validate file size limit
-	if fileHeader.Size > config.MaxFileSize {
-		ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{
-			"error": fmt.Sprintf("File size exceeds the maximum allowed size of %d MB", config.MaxFileSize/(1<<20)),
-		})
-		return
-	}
-
-	// Open the file as a stream
-	fileStream, err := fileHeader.Open()
-	if err != nil {
-		log.Printf("[ERROR] Failed to open uploaded file: %v", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process the uploaded file"})
-		return
-	}
-	defer fileStream.Close()
-
-	// Detect actual MIME content type by inspecting the initial 512 bytes
-	buffer := make([]byte, 512)
-	if _, err := fileStream.Read(buffer); err != nil && err != io.EOF {
-		log.Printf("[ERROR] Failed to read file signature: %v", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to inspect uploaded file"})
-		return
-	}
-	contentType := http.DetectContentType(buffer)
+	contentType := http.DetectContentType(head)
 
 	// Validate file security (reject dangerous executable extensions or disguised binaries)
-	cleanFilename := validation.SanitizeFilename(fileHeader.Filename)
+	cleanFilename := validation.SanitizeFilename(part.FileName())
 	if err := validation.ValidateFile(cleanFilename, contentType); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	if _, err := fileStream.Seek(0, 0); err != nil {
-		log.Printf("[ERROR] Failed to reset file stream position: %v", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process the uploaded file"})
-		return
-	}
-
-	// Convert DTO to Domain Model and append detected file metadata
 	secretData := req.ToSecretData()
 	secretData.ContentType = contentType
 	secretData.Filename = cleanFilename
-	secretData.FileSize = fileHeader.Size
 
-	// Call the Service Layer (Pass the stream)
 	id, err := c.service.CreateSecretData(ctx.Request.Context(), secretData, fileStream)
 	if err != nil {
 		var valErr *service.ValidationError
-		if errors.As(err, &valErr) {
+		switch {
+		case errors.As(err, &valErr):
 			// Client validation failure (e.g. invalid duration or TTL out of bounds) -> 400 Bad Request
 			ctx.JSON(http.StatusBadRequest, gin.H{"error": valErr.Message})
-			return
+		case isTooLarge(err):
+			respondTooLarge(ctx)
+		default:
+			// Internal server failure (encryption, disk I/O, or Redis failure) -> 500 Internal Server Error
+			log.Printf("[ERROR] Failed to store secret: %v", err)
+			ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store secret. Please try again later."})
 		}
+		return
+	}
 
-		// Internal server failure (encryption, disk I/O, or Redis failure) -> 500 Internal Server Error
-		log.Printf("[ERROR] Failed to store secret: %v", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store secret. Please try again later."})
+	// Nothing may follow the file. A field sent after it (for example burn_after_read)
+	// would otherwise be silently ignored, so undo the upload and reject the request.
+	// This check also catches truncated uploads: a cut-off body ends the file part
+	// early without an error, but then NextPart fails instead of returning io.EOF.
+	if _, err := reader.NextPart(); err != io.EOF {
+		if delErr := c.service.DeleteSecretData(context.Background(), id); delErr != nil {
+			log.Printf("[ERROR] Failed to remove rejected upload %s: %v", id, delErr)
+		}
+		if err == nil {
+			ctx.JSON(http.StatusBadRequest, gin.H{"error": "Form fields must come before the file"})
+		} else {
+			respondUploadReadError(ctx, err)
+		}
 		return
 	}
 
@@ -107,6 +148,65 @@ func (c *DataController) CreateSecretData(ctx *gin.Context) {
 		"id":      id,
 		"message": "Secret created successfully",
 	})
+}
+
+// setFormField reads one text form field into the request DTO. Unknown fields are ignored.
+func setFormField(req *model.CreateSecretDataRequest, part *multipart.Part) error {
+	name := part.FormName()
+	if name != "duration" && name != "duration_type" && name != "burn_after_read" {
+		return nil
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(part, maxFieldLength+1))
+	if err != nil {
+		return fmt.Errorf("failed to read form field %q", name)
+	}
+	if len(raw) > maxFieldLength {
+		return fmt.Errorf("form field %q is too long", name)
+	}
+	value := strings.TrimSpace(string(raw))
+	if value == "" {
+		return nil // treat empty as not set, so defaults apply
+	}
+
+	switch name {
+	case "duration":
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("duration must be a whole number")
+		}
+		req.Duration = n
+	case "duration_type":
+		req.DurationType = model.DurationType(value) // validated by the service
+	case "burn_after_read":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return errors.New("burn_after_read must be true or false")
+		}
+		req.BurnAfterRead = b
+	}
+	return nil
+}
+
+// isTooLarge reports whether err was caused by the request body exceeding the upload limit.
+func isTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
+}
+
+func respondTooLarge(ctx *gin.Context) {
+	ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{
+		"error": fmt.Sprintf("File exceeds the maximum allowed size of %d GB", config.MaxFileSize>>30),
+	})
+}
+
+// respondUploadReadError maps an error from reading the multipart body to a response.
+func respondUploadReadError(ctx *gin.Context, err error) {
+	if isTooLarge(err) {
+		respondTooLarge(ctx)
+		return
+	}
+	ctx.JSON(http.StatusBadRequest, gin.H{"error": "Malformed multipart request"})
 }
 
 // GET: /health

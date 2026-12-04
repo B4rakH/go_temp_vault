@@ -51,18 +51,41 @@ func (s *SecretDataService) CreateSecretData(ctx context.Context, data *model.Se
 	}
 	data.ExpiresAt = data.CreatedAt.Add(ttl)
 
-	// 2. Wrap the plain stream with the encryption stream
-	encryptedStream, err := s.crypter.EncryptStream(plainStream, s.masterKey)
+	// 2. Count plaintext bytes as they stream through. The upload size is not known
+	// in advance; the repository marshals the metadata only after the whole file has
+	// been written, so FileSize is final by then.
+	data.FileSize = 0
+	counted := &countingReader{r: plainStream, n: &data.FileSize}
+
+	// 3. Wrap the plain stream with the encryption stream
+	encryptedStream, err := s.crypter.EncryptStream(counted, s.masterKey)
 	if err != nil {
 		return "", fmt.Errorf("failed to initialize encryption stream: %w", err)
 	}
 
-	// 3. Pass the encrypted stream to the repository to be written to disk
+	// 4. Pass the encrypted stream to the repository to be written to disk
 	if err := s.repo.Save(ctx, data, encryptedStream, ttl); err != nil {
 		return "", err
 	}
 
 	return data.ID, nil
+}
+
+// DeleteSecretData removes a secret's metadata and encrypted file.
+func (s *SecretDataService) DeleteSecretData(ctx context.Context, id string) error {
+	return s.repo.Delete(ctx, id)
+}
+
+// countingReader adds the number of bytes read to *n.
+type countingReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	*c.n += int64(n)
+	return n, err
 }
 
 func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*model.SecretData, io.ReadCloser, error) {
