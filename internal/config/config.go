@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -15,10 +16,10 @@ const (
 	MaxFileSize = 5 << 30
 	// MaxRequestBodySize is MaxFileSize plus headroom for multipart headers and form fields.
 	MaxRequestBodySize = MaxFileSize + 1<<20
-	// Maximum secret lifetime in days
-	MaxTTLDays = 30
-	// Minimum secret lifetime in minutes
-	MinTTLMinutes = 1
+	// MaxTTL is the longest a secret may live (24 hours).
+	MaxTTL = 24 * time.Hour
+	// MinTTL is the shortest a secret may live.
+	MinTTL = time.Minute
 )
 
 const (

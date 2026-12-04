@@ -35,14 +35,14 @@ type CreateSecretDataRequest struct {
 // ToSecretData converts CreateSecretDataRequest to SecretData domain model
 func (request *CreateSecretDataRequest) ToSecretData() *SecretData {
 
-	// Set defaults for optional fields
+	// Defaults: a secret lives 24 hours unless the client asks for less.
 	duration := request.Duration
 	if duration == 0 {
-		duration = 5
+		duration = 24
 	}
 	durationType := request.DurationType
 	if durationType == "" {
-		durationType = Minute
+		durationType = Hour
 	}
 
 	return &SecretData{

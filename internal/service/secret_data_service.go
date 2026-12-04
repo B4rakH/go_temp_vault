@@ -139,6 +139,11 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 	if count <= 0 {
 		return 0, &ValidationError{Message: "duration must be a positive number"}
 	}
+	// No unit is shorter than a minute, so a count above MaxTTL-in-minutes is always
+	// too long. Rejecting it here also keeps the multiplication below from overflowing.
+	if count > int(config.MaxTTL/time.Minute) {
+		return 0, &ValidationError{Message: "secret lifetime must not exceed 24 hours"}
+	}
 
 	duration := time.Duration(count)
 
@@ -155,18 +160,11 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 	}
 
 	// Validate TTL bounds
-	minTTL := time.Duration(config.MinTTLMinutes) * time.Minute
-	maxTTL := time.Duration(config.MaxTTLDays) * 24 * time.Hour
-
-	if ttl < minTTL {
-		return 0, &ValidationError{
-			Message: fmt.Sprintf("secret lifetime must be at least %d minute(s)", config.MinTTLMinutes),
-		}
+	if ttl < config.MinTTL {
+		return 0, &ValidationError{Message: "secret lifetime must be at least 1 minute"}
 	}
-	if ttl > maxTTL {
-		return 0, &ValidationError{
-			Message: fmt.Sprintf("secret lifetime must not exceed %d days", config.MaxTTLDays),
-		}
+	if ttl > config.MaxTTL {
+		return 0, &ValidationError{Message: "secret lifetime must not exceed 24 hours"}
 	}
 
 	return ttl, nil

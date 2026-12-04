@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -130,15 +131,15 @@ func TestCreateSecretData_TTLTooLong(t *testing.T) {
 	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
-	// 31 days exceeds MaxTTLDays (30)
-	req, _ := createMultipartRequest(t, "file.txt", "content", "31", "day", "false")
+	// 25 hours exceeds the 24-hour maximum
+	req, _ := createMultipartRequest(t, "file.txt", "content", "25", "hour", "false")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	var response map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &response)
-	assert.Contains(t, response["error"], "must not exceed 30 days")
+	assert.Contains(t, response["error"], "must not exceed 24 hours")
 }
 
 func TestCreateSecretData_InvalidDurationType(t *testing.T) {
@@ -512,4 +513,16 @@ func TestCreateSecretData_TextFieldNamedFileRejected(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "File is required")
 	assert.Empty(t, mockRedis.Keys())
+}
+
+// TestCreateSecretData_DefaultLifetimeIs24Hours: an upload without duration fields
+// gets a 24-hour TTL in Redis.
+func TestCreateSecretData_DefaultLifetimeIs24Hours(t *testing.T) {
+	router, mockRedis, _ := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	req, _ := createMultipartRequest(t, "file.txt", "content", "", "", "")
+	id := postSecret(t, router, req)
+
+	assert.Equal(t, 24*time.Hour, mockRedis.TTL(id))
 }
