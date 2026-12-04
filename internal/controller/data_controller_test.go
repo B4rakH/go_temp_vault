@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -259,4 +260,61 @@ func TestHealthCheck_Endpoints(t *testing.T) {
 	w2 := httptest.NewRecorder()
 	router.ServeHTTP(w2, req)
 	assert.Equal(t, http.StatusServiceUnavailable, w2.Code)
+}
+
+// TestGetSecretData_BurnAfterRead_Concurrent fires many simultaneous GETs at one
+// burn-after-read secret. Exactly one request may receive the content; every other
+// request must get 404, and the secret must be gone from Redis and disk afterwards.
+func TestGetSecretData_BurnAfterRead_Concurrent(t *testing.T) {
+	router, mockRedis, storageDir := setupTestRouter(t)
+	defer mockRedis.Close()
+
+	const content = "only one reader may ever see this"
+	reqPost, _ := createMultipartRequest(t, "once.txt", content, "10", "minute", "true")
+	wPost := httptest.NewRecorder()
+	router.ServeHTTP(wPost, reqPost)
+	require.Equal(t, http.StatusCreated, wPost.Code)
+
+	var postResponse map[string]string
+	require.NoError(t, json.Unmarshal(wPost.Body.Bytes(), &postResponse))
+	secretID := postResponse["id"]
+
+	const readers = 10
+	var (
+		wg       sync.WaitGroup
+		start    = make(chan struct{})
+		recorded = make([]*httptest.ResponseRecorder, readers)
+	)
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/secrets/"+secretID, nil)
+			w := httptest.NewRecorder()
+			<-start // release all readers at the same moment
+			router.ServeHTTP(w, req)
+			recorded[i] = w
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	okCount, notFoundCount := 0, 0
+	for _, w := range recorded {
+		switch w.Code {
+		case http.StatusOK:
+			okCount++
+			assert.Equal(t, content, w.Body.String())
+		case http.StatusNotFound:
+			notFoundCount++
+		default:
+			t.Errorf("unexpected status %d: %s", w.Code, w.Body.String())
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one reader must receive the secret")
+	assert.Equal(t, readers-1, notFoundCount, "all other readers must get 404")
+
+	assert.False(t, mockRedis.Exists(secretID), "key should be deleted from Redis")
+	_, err := os.Stat(filepath.Join(storageDir, secretID+".enc"))
+	assert.True(t, os.IsNotExist(err), "encrypted file should be deleted from disk")
 }

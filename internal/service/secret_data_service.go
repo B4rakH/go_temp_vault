@@ -74,15 +74,23 @@ func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*mode
 
 	decryptedReader, err := s.crypter.DecryptStream(encryptedStream, s.masterKey)
 	if err != nil {
-		// Close the stream and delete the file if decryption fails, to prevent orphaned encrypted files
 		encryptedStream.Close()
+		// A burn-after-read secret was already claimed (its Redis key is gone),
+		// so nobody can read it again: remove the file now instead of leaving it
+		// for the orphan cleaner.
+		if secretData.BurnAfterRead {
+			// Background context: cleanup must still run if the client already disconnected.
+			if delErr := s.repo.Delete(context.Background(), secretData.ID); delErr != nil {
+				log.Printf("failed to remove claimed secret %s after decryption error: %v", secretData.ID, delErr)
+			}
+		}
 		return nil, nil, fmt.Errorf("failed to initialize decryption stream: %w", err)
 	}
 
-	// Note: The file cannot be strictly removed here because we haven't streamed it
-	// to the HTTP Client yet. Deletion will trigger precisely when the HTTP request
-	// ends by the wrapper's customized Close() method.
-	// Package the decrypted reader and the file closer together
+	// For burn-after-read secrets the repository has already claimed the secret
+	// (deleted its Redis key), so no other request can get here. The file itself is
+	// removed by the wrapper's Close() once the HTTP response has been streamed.
+	// If the client disconnects mid-download, Close still runs: the secret is burned.
 
 	wrapper := &streamWrapper{
 		Reader:  decryptedReader, // Read from the crypto layer
@@ -143,10 +151,11 @@ func calculateTTL(count int, durationType model.DurationType) (time.Duration, er
 
 // Close overrides the default Close method to inject Burn-After-Read logic.
 func (sw *streamWrapper) Close() error {
-	// Close the actual file descriptor first
+	// Close the file first: Windows cannot remove a file that is still open.
 	err := sw.Closer.Close()
 
-	// If BurnAfterRead is true, delete it from Redis and Disk
+	// The Redis key was already removed by the claim in Get; Delete is idempotent
+	// and removes the encrypted file from disk.
 	if sw.burn {
 		if deleteErr := sw.service.repo.Delete(context.Background(), sw.dataID); deleteErr != nil {
 			log.Printf("failed to burn data %s after reading: %v", sw.dataID, deleteErr)

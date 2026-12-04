@@ -57,11 +57,12 @@ func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encr
 		return fmt.Errorf("failed to create file on disk: %w", err)
 	}
 
-	// Stream the encrypted data directly to the disk
+	// Stream the encrypted data directly to the disk.
+	// Close errors are checked too: buffered write failures can surface on Close.
 	_, err = io.Copy(file, encryptedStream)
-
-	// Close the file explicitly after copying
-	file.Close()
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
 
 	if err != nil {
 		// Rollback: delete the corrupted/incomplete file
@@ -99,10 +100,28 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 		return nil, nil, fmt.Errorf("failed to unmarshal metadata: %w", err)
 	}
 
+	// Burn-after-read: claim the secret before opening the file.
+	// DEL is atomic in Redis, so when several requests race, exactly one of them
+	// sees "1 key removed" and wins. Every other request gets ErrNotFound and never
+	// opens the file. The winner's caller removes the file after streaming (Delete).
+	if data.BurnAfterRead {
+		removed, err := r.client.Del(ctx, id).Result()
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to claim burn-after-read secret: %w", err)
+		}
+		if removed == 0 {
+			return nil, nil, ErrNotFound
+		}
+	}
+
 	// Open the encrypted file for reading
 	filePath := r.filePath(id)
 	file, err := os.Open(filePath)
 	if err != nil {
+		if data.BurnAfterRead {
+			// Already claimed: nobody can read this secret again, so don't leave the file behind.
+			_ = os.Remove(filePath)
+		}
 		if os.IsNotExist(err) {
 			return nil, nil, ErrNotFound
 		}
@@ -113,21 +132,24 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 	return &data, file, nil
 }
 
+// Delete removes a secret's metadata from Redis and its encrypted file from disk.
+// It is idempotent: a key or file that is already gone counts as success, so it is
+// safe to call after a burn-after-read claim has already removed the key.
+//
+// Both removals are always attempted: a Redis failure must not leave the
+// encrypted file on disk (the orphan cleaner pauses while Redis is unreachable).
 func (r *RedisRepository) Delete(ctx context.Context, id string) error {
+	var redisErr, fileErr error
 
-	// Remove from Redis
 	if err := r.client.Del(ctx, id).Err(); err != nil {
-		return err
+		redisErr = fmt.Errorf("failed to delete metadata from redis: %w", err)
 	}
 
-	// Remove from Disk
-
-	filePath := r.filePath(id)
-	if err := os.Remove(filePath); err != nil {
-		return err
+	if err := os.Remove(r.filePath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fileErr = fmt.Errorf("failed to delete encrypted file: %w", err)
 	}
 
-	return nil
+	return errors.Join(redisErr, fileErr)
 }
 
 func (r *RedisRepository) GetClient() *redis.Client {
