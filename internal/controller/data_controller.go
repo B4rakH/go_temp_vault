@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -123,7 +123,7 @@ func (c *DataController) storeUploadedFile(ctx *gin.Context, reader *multipart.R
 			respondTooLarge(ctx)
 		default:
 			// Internal server failure (encryption, disk I/O, or Redis failure) -> 500 Internal Server Error
-			log.Printf("[ERROR] Failed to store secret: %v", err)
+			slog.Error("failed to store secret", "err", err)
 			ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store secret. Please try again later."})
 		}
 		return
@@ -135,7 +135,7 @@ func (c *DataController) storeUploadedFile(ctx *gin.Context, reader *multipart.R
 	// early without an error, but then NextPart fails instead of returning io.EOF.
 	if _, err := reader.NextPart(); err != io.EOF {
 		if delErr := c.service.DeleteSecretData(context.Background(), id); delErr != nil {
-			log.Printf("[ERROR] Failed to remove rejected upload %s: %v", id, delErr)
+			slog.Error("failed to remove rejected upload", "id", id, "err", delErr)
 		}
 		if err == nil {
 			ctx.JSON(http.StatusBadRequest, gin.H{"error": "Form fields must come before the file"})
@@ -214,7 +214,7 @@ func respondUploadReadError(ctx *gin.Context, err error) {
 func (c *DataController) HealthCheck(ctx *gin.Context) {
 	err := c.service.HealthCheck(ctx.Request.Context())
 	if err != nil {
-		log.Printf("[WARN] Healthcheck failed (Redis disconnected): %v", err)
+		slog.Warn("health check failed, redis disconnected", "err", err)
 		// 503 Service Unavailable: Redis is down
 		ctx.JSON(http.StatusServiceUnavailable, gin.H{
 			"status": "unhealthy",
@@ -247,7 +247,7 @@ func (c *DataController) GetSecretData(ctx *gin.Context) {
 		}
 
 		// Internal system error (decryption failure, database error, corrupted file) -> 500 Internal Server Error
-		log.Printf("[ERROR] Failed to retrieve secret %s: %v", id, err)
+		slog.Error("failed to retrieve secret", "id", id, "err", err)
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve secret. Please try again later."})
 		return
 	}

@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -25,20 +25,20 @@ func StartExpirationListener(ctx context.Context, rdb *redis.Client, storagePath
 	// Wait for Redis to confirm the subscription, so no event is missed after start.
 	// On failure go-redis keeps reconnecting in the background, so only log it.
 	if _, err := pubsub.Receive(ctx); err != nil {
-		log.Printf("Expiration worker could not confirm subscription to %s: %v", channel, err)
+		slog.Warn("expiration worker could not confirm subscription", "channel", channel, "err", err)
 	}
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer pubsub.Close()
-		log.Printf("Expiration worker is active and listening on %s", channel)
+		slog.Info("expiration worker listening", "channel", channel)
 
 		ch := pubsub.Channel()
 		for {
 			select {
 			case <-ctx.Done():
-				log.Println("Expiration worker stopped")
+				slog.Info("expiration worker stopped")
 				return
 			case msg, ok := <-ch:
 				if !ok {
@@ -69,8 +69,8 @@ func removeExpiredFile(storagePath, expiredID string) {
 	filePath := filepath.Join(storagePath, expiredID+".enc")
 
 	if err := os.Remove(filePath); err == nil {
-		log.Printf("Deleted expired file from disk: %s", expiredID)
+		slog.Info("deleted expired secret file", "id", expiredID)
 	} else if !os.IsNotExist(err) {
-		log.Printf("Failed to delete file %s: %v", expiredID, err)
+		slog.Error("failed to delete expired secret file", "id", expiredID, "err", err)
 	}
 }

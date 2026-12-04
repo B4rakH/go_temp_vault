@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strconv"
 	"time"
@@ -54,7 +54,7 @@ func Load() (*Config, error) {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("failed to parse .env file: %w", err)
 		}
-		log.Println("No .env file found, using environment variables only")
+		slog.Info("no .env file found, using environment variables only")
 	}
 
 	var errs []error

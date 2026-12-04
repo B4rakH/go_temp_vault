@@ -8,7 +8,7 @@ import (
 	"go_temp_vault/internal/repository"
 	crypter "go_temp_vault/internal/utils/cryption"
 	"io"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,7 +104,7 @@ func (s *SecretDataService) GetSecretData(ctx context.Context, id string) (*mode
 		if secretData.BurnAfterRead {
 			// Background context: cleanup must still run if the client already disconnected.
 			if delErr := s.repo.Delete(context.Background(), secretData.ID); delErr != nil {
-				log.Printf("failed to remove claimed secret %s after decryption error: %v", secretData.ID, delErr)
+				slog.Error("failed to remove claimed secret after decryption error", "id", secretData.ID, "err", delErr)
 			}
 		}
 		return nil, nil, fmt.Errorf("failed to initialize decryption stream: %w", err)
@@ -179,9 +179,9 @@ func (sw *streamWrapper) Close() error {
 	// and removes the encrypted file from disk.
 	if sw.burn {
 		if deleteErr := sw.service.repo.Delete(context.Background(), sw.dataID); deleteErr != nil {
-			log.Printf("failed to burn data %s after reading: %v", sw.dataID, deleteErr)
+			slog.Error("failed to burn secret after reading", "id", sw.dataID, "err", deleteErr)
 		} else {
-			log.Printf("[SECURE-WIPE] Successfully detected Burn-After-Read rule. Deleted secret %s from Memory AND Physical Disk!", sw.dataID)
+			slog.Info("burn-after-read secret deleted from redis and disk", "id", sw.dataID)
 		}
 	}
 	return err

@@ -8,7 +8,7 @@ import (
 	"go_temp_vault/internal/service"
 	crypter "go_temp_vault/internal/utils/cryption"
 	"go_temp_vault/internal/worker"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,18 +19,22 @@ import (
 )
 
 func main() {
+	// Structured logs (key=value) for the app. Libraries that use the standard
+	// "log" package are routed through the same handler.
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
 
 	// 1. Configuration: read and validate all environment variables in one place
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("cannot start", "err", err)
+		os.Exit(1)
 	}
 
 	// Initialize Redis Repository
 	repo, err := repository.NewRedisRepository(cfg.RedisURL, cfg.RedisPassword, cfg.RedisDB, cfg.StoragePath)
-
 	if err != nil {
-		log.Fatalf("Failed to connect Redis: %v", err)
+		slog.Error("failed to connect to redis", "addr", cfg.RedisURL, "err", err)
+		os.Exit(1)
 	}
 
 	// Start background workers; both stop when workerCtx is cancelled
@@ -71,9 +75,10 @@ func main() {
 
 	// Start server in a goroutine
 	go func() {
-		log.Printf("Server starting on port %s", cfg.Port)
+		slog.Info("server starting", "port", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Server failed: %v", err)
+			slog.Error("server failed", "err", err)
+			os.Exit(1)
 		}
 	}()
 
@@ -83,18 +88,18 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	log.Println("Shutting down server...")
+	slog.Info("shutting down server")
 
 	// Stop accepting requests and give in-flight requests 5 seconds to complete
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+		slog.Error("server forced to shut down", "err", err)
 	}
 
 	// Then stop the background workers and wait for the expiration listener
 	cancelWorkers()
 	<-listenerDone
 
-	log.Println("Server exited cleanly")
+	slog.Info("server exited cleanly")
 }

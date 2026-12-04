@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,13 +77,13 @@ func (c *OrphanCleaner) WithBatchSize(size int) *OrphanCleaner {
 // The goroutine exits cleanly when ctx is canceled.
 func (c *OrphanCleaner) Start(ctx context.Context) {
 	go func() {
-		log.Printf("[OrphanCleaner] Active. Interval=%v, MinAge=%v, BatchSize=%d", c.interval, c.minFileAge, c.batchSize)
+		slog.Info("orphan cleaner active", "interval", c.interval, "min_age", c.minFileAge, "batch_size", c.batchSize)
 
 		// Run an initial audit on startup
 		if deleted, err := c.CleanOnce(ctx); err != nil {
-			log.Printf("[OrphanCleaner] Initial cleanup error: %v", err)
+			slog.Error("orphan cleaner initial cleanup failed", "err", err)
 		} else if deleted > 0 {
-			log.Printf("[OrphanCleaner] Initial cleanup removed %d orphan file(s)", deleted)
+			slog.Info("orphan cleaner initial cleanup", "removed", deleted)
 		}
 
 		ticker := time.NewTicker(c.interval)
@@ -92,13 +92,13 @@ func (c *OrphanCleaner) Start(ctx context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
-				log.Println("[OrphanCleaner] Stopped gracefully")
+				slog.Info("orphan cleaner stopped")
 				return
 			case <-ticker.C:
 				if deleted, err := c.CleanOnce(ctx); err != nil {
-					log.Printf("[OrphanCleaner] Cleanup cycle error: %v", err)
+					slog.Error("orphan cleaner cycle failed", "err", err)
 				} else if deleted > 0 {
-					log.Printf("[OrphanCleaner] Cleanup cycle removed %d orphan file(s)", deleted)
+					slog.Info("orphan cleaner cycle", "removed", deleted)
 				}
 			}
 		}
@@ -198,7 +198,7 @@ func (c *OrphanCleaner) CleanOnce(ctx context.Context) (int, error) {
 		_, err := pipe.Exec(ctx)
 		if err != nil && err != redis.Nil {
 			// If Redis is unreachable or returning errors, DO NOT delete files (fail-safe)
-			log.Printf("[OrphanCleaner] Redis pipeline check failed: %v", err)
+			slog.Error("orphan cleaner redis check failed, skipping batch", "err", err)
 			continue
 		}
 
@@ -214,7 +214,7 @@ func (c *OrphanCleaner) CleanOnce(ctx context.Context) (int, error) {
 				if removeErr := os.Remove(cand.filePath); removeErr == nil {
 					deletedCount++
 				} else if !os.IsNotExist(removeErr) {
-					log.Printf("[OrphanCleaner] Failed to delete orphan file %s: %v", cand.filePath, removeErr)
+					slog.Error("orphan cleaner failed to delete file", "path", cand.filePath, "err", removeErr)
 				}
 			}
 		}
