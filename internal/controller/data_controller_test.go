@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -15,23 +16,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/controller"
 	"go_temp_vault/internal/repository"
 	"go_temp_vault/internal/service"
 	crypter "go_temp_vault/internal/utils/cryption"
 )
 
-// setupTestRouter initializes the dependencies and returns a Gin engine for testing.
-func setupTestRouter() (*gin.Engine, *miniredis.Miniredis) {
+// setupTestRouter initializes the dependencies and returns a Gin engine for testing,
+// the in-memory Redis server, and the temporary storage directory used for encrypted files.
+func setupTestRouter(t *testing.T) (*gin.Engine, *miniredis.Miniredis, string) {
+	t.Helper()
+
 	// 1. Start an in-memory Redis server
 	mr, err := miniredis.Run()
-	if err != nil {
-		panic(err)
-	}
+	require.NoError(t, err)
 
-	// 2. Initialize real repository with the mock Redis address
-	repo, _ := repository.NewRedisRepository(mr.Addr(), "", 0)
+	// 2. Initialize real repository with the mock Redis address and an isolated storage dir
+	storageDir := t.TempDir()
+	repo, err := repository.NewRedisRepository(mr.Addr(), "", 0, storageDir)
+	require.NoError(t, err)
 
 	// 3. Initialize Crypto and Service
 	dummyKey := []byte("12345678901234567890123456789012") // 32 bytes dummy key
@@ -46,7 +49,7 @@ func setupTestRouter() (*gin.Engine, *miniredis.Miniredis) {
 	r.GET("/secrets/:id", dataController.GetSecretData)
 	r.GET("/health", dataController.HealthCheck)
 
-	return r, mr
+	return r, mr, storageDir
 }
 
 func createMultipartRequest(t *testing.T, filename, content, duration, durationType, burnAfterRead string) (*http.Request, string) {
@@ -79,7 +82,7 @@ func createMultipartRequest(t *testing.T, filename, content, duration, durationT
 }
 
 func TestCreateSecretData_Success(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	req, _ := createMultipartRequest(t, "top_secret.txt", "This is a very secret message!", "10", "minute", "true")
@@ -97,7 +100,7 @@ func TestCreateSecretData_Success(t *testing.T) {
 }
 
 func TestCreateSecretData_MissingFile(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	// Omit file
@@ -112,7 +115,7 @@ func TestCreateSecretData_MissingFile(t *testing.T) {
 }
 
 func TestCreateSecretData_TTLTooLong(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	// 31 days exceeds MaxTTLDays (30)
@@ -127,7 +130,7 @@ func TestCreateSecretData_TTLTooLong(t *testing.T) {
 }
 
 func TestCreateSecretData_InvalidDurationType(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	req, _ := createMultipartRequest(t, "file.txt", "content", "10", "invalid_unit", "false")
@@ -138,7 +141,7 @@ func TestCreateSecretData_InvalidDurationType(t *testing.T) {
 }
 
 func TestCreateSecretData_BlockedExecutable(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	// Upload dangerous .exe file
@@ -153,7 +156,7 @@ func TestCreateSecretData_BlockedExecutable(t *testing.T) {
 }
 
 func TestGetSecretData_BurnAfterRead(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, storageDir := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	// --- STEP 1: Upload the Data (POST) ---
@@ -170,6 +173,11 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 
 	secretID := postResponse["id"]
 	assert.NotEmpty(t, secretID)
+
+	// The encrypted file must exist in the isolated storage dir after upload
+	encPath := filepath.Join(storageDir, secretID+".enc")
+	_, err = os.Stat(encPath)
+	require.NoError(t, err, "Encrypted file should exist on disk after upload")
 
 	// --- STEP 2: First Read (GET) - Should Succeed ---
 	reqGet1, err := http.NewRequest(http.MethodGet, "/secrets/"+secretID, nil)
@@ -197,12 +205,12 @@ func TestGetSecretData_BurnAfterRead(t *testing.T) {
 	assert.False(t, exists, "Key should be deleted from Redis")
 
 	// Verify from Disk that the encrypted file is deleted
-	_, err = os.Stat(config.GetStoragePath() + secretID + ".enc")
+	_, err = os.Stat(encPath)
 	assert.True(t, os.IsNotExist(err), "Encrypted file should be deleted from disk")
 }
 
 func TestGetSecretData_NotFound(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	req, err := http.NewRequest(http.MethodGet, "/secrets/non-existent-secret-uuid", nil)
@@ -218,7 +226,7 @@ func TestGetSecretData_NotFound(t *testing.T) {
 }
 
 func TestGetSecretData_DatabaseFailureReturns500(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 
 	// Simulate Redis server shutdown / network failure
 	mockRedis.Close()
@@ -237,7 +245,7 @@ func TestGetSecretData_DatabaseFailureReturns500(t *testing.T) {
 }
 
 func TestHealthCheck_Endpoints(t *testing.T) {
-	router, mockRedis := setupTestRouter()
+	router, mockRedis, _ := setupTestRouter(t)
 	defer mockRedis.Close()
 
 	// 1. Healthy state

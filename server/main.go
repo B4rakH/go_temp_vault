@@ -27,14 +27,14 @@ func main() {
 	}
 
 	// Initialize Redis Repository
-	repo, err := repository.NewRedisRepository(cfg.RedisURL, cfg.RedisPassword, cfg.RedisDB)
+	repo, err := repository.NewRedisRepository(cfg.RedisURL, cfg.RedisPassword, cfg.RedisDB, cfg.StoragePath)
 
 	if err != nil {
 		log.Fatalf("Failed to connect Redis: %v", err)
 	}
 
 	// Start background workers
-	worker.StartExpirationListener(repo.GetClient())
+	worker.StartExpirationListener(repo.GetClient(), cfg.StoragePath)
 
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers() // Cancel worker at the end of the main function

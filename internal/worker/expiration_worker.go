@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"fmt"
-	"go_temp_vault/internal/config"
 	"log"
 	"os"
 	"path/filepath"
@@ -12,8 +11,8 @@ import (
 )
 
 // StartExpirationListener listens for Redis key expiration events
-// and deletes the corresponding encrypted file from the disk.
-func StartExpirationListener(rdb *redis.Client) {
+// and deletes the corresponding encrypted file from storagePath.
+func StartExpirationListener(rdb *redis.Client, storagePath string) {
 	// Subscribe to expiration events on the same database the client uses.
 	// Deriving it from the client keeps the worker in sync with REDIS_DB.
 	channel := expiredEventChannel(rdb.Options().DB)
@@ -29,7 +28,7 @@ func StartExpirationListener(rdb *redis.Client) {
 			// msg.Payload contains the expired ID
 			expiredID := msg.Payload
 
-			filePath := filepath.Join(config.GetStoragePath(), expiredID+".enc")
+			filePath := filepath.Join(storagePath, expiredID+".enc")
 
 			// Attempt to delete the file
 			if err := os.Remove(filePath); err == nil {

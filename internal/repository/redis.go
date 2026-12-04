@@ -10,17 +10,18 @@ import (
 	"path/filepath"
 	"time"
 
-	"go_temp_vault/internal/config"
 	"go_temp_vault/internal/model"
 
 	"github.com/redis/go-redis/v9"
 )
 
 type RedisRepository struct {
-	client *redis.Client
+	client      *redis.Client
+	storagePath string
 }
 
-func NewRedisRepository(address, password string, db int) (*RedisRepository, error) {
+// NewRedisRepository connects to Redis and stores encrypted files under storagePath.
+func NewRedisRepository(address, password string, db int, storagePath string) (*RedisRepository, error) {
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     address,
 		Password: password,
@@ -35,11 +36,16 @@ func NewRedisRepository(address, password string, db int) (*RedisRepository, err
 		return nil, err
 	}
 
-	return &RedisRepository{client: rdb}, nil
+	return &RedisRepository{client: rdb, storagePath: storagePath}, nil
+}
+
+// filePath returns the on-disk location of the encrypted file for a secret.
+func (r *RedisRepository) filePath(id string) string {
+	return filepath.Join(r.storagePath, id+".enc")
 }
 
 func (r *RedisRepository) Save(ctx context.Context, data *model.SecretData, encryptedStream io.Reader, ttl time.Duration) error {
-	filePath := filepath.Join(config.GetStoragePath(), data.ID+".enc")
+	filePath := r.filePath(data.ID)
 
 	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
 		return fmt.Errorf("failed to create storage directory: %w", err)
@@ -94,7 +100,7 @@ func (r *RedisRepository) Get(ctx context.Context, id string) (*model.SecretData
 	}
 
 	// Open the encrypted file for reading
-	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
+	filePath := r.filePath(id)
 	file, err := os.Open(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -116,7 +122,7 @@ func (r *RedisRepository) Delete(ctx context.Context, id string) error {
 
 	// Remove from Disk
 
-	filePath := filepath.Join(config.GetStoragePath(), id+".enc")
+	filePath := r.filePath(id)
 	if err := os.Remove(filePath); err != nil {
 		return err
 	}

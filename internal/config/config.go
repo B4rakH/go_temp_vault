@@ -59,7 +59,7 @@ func Load() (*Config, error) {
 		Port:          getEnvOrDefault("PORT", defaultPort),
 		RedisURL:      os.Getenv("REDIS_URL"),
 		RedisPassword: os.Getenv("REDIS_PASSWORD"), // optional: Redis may run without auth
-		StoragePath:   GetStoragePath(),
+		StoragePath:   getEnvOrDefault("STORAGE_PATH", defaultStoragePath),
 	}
 
 	// REDIS_URL is required: silently falling back to localhost would hide
@@ -92,12 +92,6 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
-}
-
-// GetStoragePath returns the file storage directory from the STORAGE_PATH
-// environment variable, falling back to "./storage/" if not set.
-func GetStoragePath() string {
-	return getEnvOrDefault("STORAGE_PATH", defaultStoragePath)
 }
 
 func getEnvOrDefault(key, fallback string) string {
