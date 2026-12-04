@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -83,12 +84,16 @@ func Load() (*Config, error) {
 		cfg.RedisDB = db
 	}
 
-	masterKey := os.Getenv("MASTER_KEY")
-	if len(masterKey) != masterKeyLength {
-		// Never log the key itself, only its length.
-		errs = append(errs, fmt.Errorf("MASTER_KEY must be exactly %d bytes, got %d", masterKeyLength, len(masterKey)))
+	// MASTER_KEY is 32 random bytes, hex-encoded (64 characters). A typed password
+	// has far less entropy than random bytes, so raw strings are not accepted.
+	// The error never includes the key or the decode error (which would echo a character).
+	masterKey, err := hex.DecodeString(os.Getenv("MASTER_KEY"))
+	if err != nil || len(masterKey) != masterKeyLength {
+		errs = append(errs, fmt.Errorf(
+			"MASTER_KEY must be %d hex characters (%d random bytes); generate one with: openssl rand -hex %d",
+			masterKeyLength*2, masterKeyLength, masterKeyLength))
 	}
-	cfg.MasterKey = []byte(masterKey)
+	cfg.MasterKey = masterKey
 
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("invalid configuration:\n%w", errors.Join(errs...))
