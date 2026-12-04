@@ -15,6 +15,7 @@ storage/
 # Docs & notes (not needed to build the binary)
 *.md
 *.txt
+docs/
 
 # Docker files themselves
 Dockerfile
